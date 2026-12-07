@@ -31,7 +31,7 @@ def relatorio(cfg):
         pico = max(pico, x)
         dd = min(dd, x / pico - 1)
     print(f"Início: {pat[0][0]}  |  Última: {pat[-1][0]}  |  Ciclos: {len(pat)}")
-    print(f"Patrimônio: {v:,.2f}  ({v / ini - 1:+.2%})  |  Drawdown máx: {dd:.2%}\n")
+    print(f"Patrimônio: R$ {v:,.2f}  ({v / ini - 1:+.2%})  |  Drawdown máx: {dd:.2%}\n")
     print("Últimas operações:")
     for r in db.execute("SELECT ts,ticker,lado,round(qtd,4),round(preco,2),round(score,2) FROM operacoes ORDER BY ts DESC LIMIT 15"):
         print("  ", *r)
@@ -420,6 +420,18 @@ def fundamentos_cmd(cfg, args):
                   f"DY {fm('dividendYield', 1):>6}  lucro 12m {f['lucro'] / 1e9:7.2f} bi")
 
 
+def universo_cmd(cfg, args):
+    """Mostra os membros atuais de cada índice usados no modo ao vivo."""
+    from bot import universo
+    u = cfg.get("universo") or {}
+    mapa = universo.atual(cfg, u.get("indices", universo.INDICES))
+    for ind, membros in mapa.items():
+        nomes = sorted(t.replace(".SA", "").replace("-USD", "") for t in membros)
+        print(f"\n{ind} ({len(nomes)}): {' '.join(nomes)}")
+    if u.get("modo", "fixo") != "indices":
+        print("\nObs.: o config.yaml está em universo.modo: fixo — o ciclo usa só a lista de `ativos`.")
+
+
 def capturar_carteira_oficial():
     """Guarda a carteira oficial do Ibovespa 1x por dia: o histórico oficial cresce sozinho."""
     from datetime import date
@@ -445,6 +457,8 @@ def main():
         return sp500_cmd(cfg, sys.argv[2:])
     if cmd == "cripto":
         return cripto_cmd(cfg, sys.argv[2:])
+    if cmd == "universo":
+        return universo_cmd(cfg, sys.argv[2:])
     if cmd == "cvm":
         return cvm_cmd(cfg, sys.argv[2:])
     if cmd == "fundamentos":

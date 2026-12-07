@@ -6,6 +6,16 @@ ativos:
   acoes: [PETR4.SA, VALE3.SA, ITUB4.SA, BBAS3.SA, WEGE3.SA, AAPL, MSFT, NVDA, KO, JPM]
   cripto: [BTC-USD, ETH-USD, SOL-USD, BNB-USD]
 
+# Universo do modo ao vivo (ciclo/loop)
+#   fixo:    só as listas de `ativos` acima
+#   indices: os membros ATUAIS dos índices, pela mesma regra do backtest (sem escolher a dedo):
+#            ibov = carteira do Ibovespa; sp500 = S&P 500; cripto = top N por volume (cripto_hist).
+#            Posição em papel que sai do índice é vendida no ciclo seguinte.
+universo:
+  modo: indices
+  indices: [ibov, sp500, cripto]
+  max_llm: 15                   # o LLM só lê notícias das posições abertas + os 15 melhores candidatos
+
 llm:
   url: http://localhost:11434   # Ollama
   modelo: llama3.1:8b

@@ -19,7 +19,26 @@ ollama pull llama3.1:8b
 python main.py ciclo       # uma rodada
 python main.py loop        # contínuo (intervalo em config.yaml)
 python main.py relatorio   # desempenho e ranking dos mestres
+python main.py universo    # membros atuais de cada índice usados no ao vivo
 ```
+
+## Modo ao vivo pelos índices
+Com `universo.modo: indices` no `config.yaml`, o `ciclo`/`loop` não usa mais a lista escolhida a dedo:
+analisa os membros **atuais** dos índices, pela mesma regra do backtest:
+- `ibov`: carteira oficial do dia (API da B3); se falhar, a última carteira guardada em `dados/b3/` que
+  ainda vale; se não houver, reconstrói o quadrimestre vigente pelo COTAHIST.
+- `sp500`: lista atual da Wikipédia.
+- `cripto`: top N por mediana de volume nos 90 dias antes do mês (`cripto_hist.top`), só pares vivos da Binance.
+
+Lista guardada em `dados/universo_atual.json` (ações 1x por dia, cripto 1x por mês); se a fonte cair,
+usa a última com até 40 dias. Posição em papel que **saiu do índice é vendida** no ciclo seguinte (só se a
+lista daquele índice carregou: com a fonte fora do ar, a posição fica e segue stop/take/limiares).
+Para caber em um ciclo: preços em lote (Yahoo; cripto pela Binance), fundamentos do Yahoo 1x por dia
+(`dados/fundamentos_yahoo.json`) e o LLM só lê notícias das posições abertas + os `max_llm` melhores
+candidatos pelos mestres. `modo: fixo` volta à lista de `ativos`.
+
+**Tudo em R$:** preço de ação dos EUA e de cripto é convertido pelo dólar do momento. Um `simulacao.db`
+de versão antiga (que somava US$ com R$) é recusado com aviso: troque `banco:` no config para recomeçar.
 
 ## Backtest (rode isto primeiro)
 ```bash
@@ -99,7 +118,8 @@ python main.py backtest b3          # backtest com ~36 ações da B3, incluindo 
 - Testes: `python -m pytest tests`
 
 ## Limitações conhecidas
-- No modo ao vivo (`ciclo`/`loop`), ativos em BRL e USD ainda somam sem conversão de câmbio (o backtest já converte).
+- O ao vivo usa os mestres do `strategies.py` (não as estratégias do backtest): o backtest valida a família de estratégias, não exatamente as regras do ciclo.
+- No ao vivo com ~600 ativos, a 1ª rodada do dia demora (fundamentos do Yahoo de ~500 papéis); as seguintes usam o cache.
 - IR simplificado: imposto do mês pago no 1º dia do mês seguinte; JCP tratado como dividendo isento (na prática tem 15% retido na fonte); trocas de parâmetro no walk-forward não geram imposto; o S&P de referência é só preço (sem dividendos).
 - Units (ex.: TAEE11, KLBN11) ficam de fora: o nº de ações da CVM não bate com a cotação da unit.
 - Os universos `acoes`, `b3` e `tudo` têm viés de sobrevivência (empresas que existem hoje). Para ações brasileiras use `ibov`; para americanas, `sp500` (que ainda perde as empresas que o Yahoo apagou: veja a cobertura); para cripto, `cripto_hist`.

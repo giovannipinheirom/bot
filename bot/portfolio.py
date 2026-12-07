@@ -16,7 +16,19 @@ class Carteira:
         """)
         self.db.execute("INSERT OR IGNORE INTO estado VALUES('caixa', ?)", (capital,))
         self.db.execute("INSERT OR IGNORE INTO estado VALUES('capital_inicial', ?)", (capital,))
+        # versões antigas guardavam preço de ativo dos EUA/cripto em US$ e somavam com R$
+        if not self._tem("precos_em_reais") and not self.misturou_moedas():
+            self.db.execute("INSERT INTO estado VALUES('precos_em_reais', 1)")
         self.db.commit()
+
+    def _tem(self, chave) -> bool:
+        return self.db.execute("SELECT 1 FROM estado WHERE chave=?", (chave,)).fetchone() is not None
+
+    def misturou_moedas(self) -> bool:
+        """Banco de versão antiga com operações em US$ (EUA/cripto) misturadas com R$."""
+        if self._tem("precos_em_reais"):
+            return False
+        return self.db.execute("SELECT 1 FROM operacoes WHERE ticker NOT LIKE '%.SA' LIMIT 1").fetchone() is not None
 
     @property
     def caixa(self) -> float:
