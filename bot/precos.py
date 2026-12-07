@@ -95,7 +95,19 @@ def carregar(tickers: list[str], inicio: str) -> pd.DataFrame:
         cols[t] = s
     px = pd.DataFrame(cols).sort_index()
     px = px[px.index >= pd.Timestamp(inicio)]
-    return px.ffill().dropna(how="all")
+    return ffill_vivos(px).dropna(how="all")
+
+
+def ffill_vivos(px: pd.DataFrame, tolerancia_dias: int = 10) -> pd.DataFrame:
+    """Repete o último preço em feriados/fins de semana, mas NÃO depois que o papel parou de ser
+    negociado (senão uma empresa que saiu da bolsa ficaria com preço congelado para sempre)."""
+    out = px.ffill()
+    fim_geral = px.index[-1] if len(px) else None
+    for c in px.columns:
+        ult = px[c].last_valid_index()
+        if ult is not None and (fim_geral - ult).days > tolerancia_dias:
+            out.loc[out.index > ult, c] = np.nan
+    return out
 
 
 # ---------------------------------------------------------------- modo sintético
@@ -141,7 +153,7 @@ def brutos(tickers: list[str], inicio: str) -> pd.DataFrame:
         s = _cache(f"{t}_bruto", lambda t=t: _bruto_yahoo(t, inicio))
         if s is not None and len(s):
             cols[t] = s
-    return pd.DataFrame(cols).sort_index().ffill()
+    return ffill_vivos(pd.DataFrame(cols).sort_index())
 
 
 # ---------------------------------------------------------------- dividendos (para o IR)

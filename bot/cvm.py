@@ -250,7 +250,7 @@ def atualizar(ano_inicio: int = 2010, trimestral: bool = True) -> pd.DataFrame:
 def mapa_tickers(manual: dict | None = None) -> dict:
     """{ 'PETR4': '33000167000101', ... } a partir do FCA (valores mobiliários)."""
     mapa = {}
-    for ano in range(date.today().year, 2017, -1):  # do mais recente pro mais antigo
+    for ano in range(date.today().year, 2009, -1):  # do mais recente pro mais antigo (tickers antigos também)
         arq = _baixar("FCA", ano)
         if not arq:
             continue

@@ -3,7 +3,8 @@ Uso:
   python main.py ciclo       # roda uma análise + decisões simuladas
   python main.py loop        # roda continuamente (deixe 3 meses)
   python main.py relatorio   # desempenho, operações e ranking dos mestres
-  python main.py backtest [acoes|cripto|tudo|b3] [--sintetico] [--sem-ir] [--capital 100000]
+  python main.py backtest [acoes|cripto|tudo|b3|ibov] [--sintetico] [--sem-ir] [--capital 100000]
+  python main.py ibov [--importar arq1.csv ...]  # composição histórica do Ibovespa (sem sobreviventes)
   python main.py cvm [--atualizar]          # baixa/processa balanços da CVM
   python main.py fundamentos PETR4.SA       # confere os múltiplos históricos de um ticker
 """
@@ -37,19 +38,33 @@ def relatorio(cfg):
         print(f"   {m:14s} sinais={n:5d}  média={avg:+.2f}")
 
 
-def backtest(cfg, args):
+def backtest(cfg, args, ibov=False):
     from pathlib import Path
     import pandas as pd
     from bot import precos
     from bot.backtest import rodar
 
     bt = cfg["backtest"]
-    universo = next((a for a in args if a in ("acoes", "cripto", "tudo", "b3")), "tudo")
+    universo = next((a for a in args if a in ("acoes", "cripto", "tudo", "b3", "ibov")), "tudo")
+    if universo == "ibov":
+        return backtest_ibov(cfg, args)
     tickers = {"acoes": cfg["ativos"]["acoes"], "cripto": cfg["ativos"]["cripto"],
                "tudo": cfg["ativos"]["acoes"] + cfg["ativos"]["cripto"],
                "b3": bt.get("universo_b3", [])}[universo]
+    universo = "ibov" if ibov else universo
     print(f"Backtest '{universo}' desde {bt['inicio']} — baixando dados...")
-    if "--sintetico" in args:
+    comp, bruto_b3 = None, None
+    if ibov and "--sintetico" in args:
+        print("*** MODO SINTÉTICO: preços inventados, só para testar o código ***")
+        px, cdi = precos.sintetico(tickers + ["MORT3.SA", "FALI3.SA", "OPAX3.SA"], bt["inicio"])
+        px, comp = ibov_sintetico(px)
+        refs = {}
+    elif ibov:
+        px, bruto_b3, comp = carregar_ibov(cfg, bt["inicio"])
+        cdi = precos.cdi_diario(bt["inicio"], bt["cdi_fallback_anual"])
+        refs = {n: precos.carregar([t], bt["inicio"]).iloc[:, 0] for n, t in bt["referencias"].items()
+                if not t.endswith("-USD")}
+    elif "--sintetico" in args:
         print("*** MODO SINTÉTICO: preços inventados, só para testar o código ***")
         px, cdi = precos.sintetico(tickers, bt["inicio"])
         refs = {"BTC parado (sint.)": px[[c for c in px if c.startswith("BTC")][0]]} if any(c.startswith("BTC") for c in px) else {}
@@ -73,10 +88,15 @@ def backtest(cfg, args):
                 sem = [t for t in px.columns if t.endswith(".SA") and not fund.cnpj(t)]
                 if sem:
                     print(f"[cvm] sem CNPJ para {sem} — adicione em cvm.cnpj_manual no config.yaml")
-                ctx = {"fund": fund, "bruto": precos.brutos([t for t in px.columns if t.endswith(".SA")], bt["inicio"])}
+                bruto = bruto_b3 if bruto_b3 is not None else \
+                    precos.brutos([t for t in px.columns if t.endswith(".SA")], bt["inicio"])
+                ctx = {"fund": fund, "bruto": bruto}
             print("Fundamentos CVM carregados: estratégias graham, buffett, barsi, lynch, greenblatt incluídas.")
         except Exception as e:
             print(f"[cvm] fundamentos indisponíveis ({e}); rodando só estratégias de preço.")
+    if comp is not None:
+        ctx = {**(ctx or {}), "universo": comp}
+        print("Universo: composição histórica do Ibovespa em cada quadrimestre (sem viés de sobrevivência).")
     from bot.impostos import Regras, categoria
     regras = Regras.de_config(cfg.get("impostos"), ativo="--sem-ir" not in args)
     capital = float(args[args.index("--capital") + 1]) if "--capital" in args else float(bt.get("capital", 10_000))
@@ -133,6 +153,94 @@ def backtest(cfg, args):
     print(f"Curvas: {out / f'backtest_{universo}.csv'}")
 
 
+def carregar_ibov(cfg, inicio: str, verbose=True):
+    """Composição histórica + preços de TODOS que passaram pelo índice (inclusive os que sumiram)."""
+    import pandas as pd
+    from bot import b3, precos
+    ano0 = pd.Timestamp(inicio).year - 1  # 12 meses antes do 1º quadrimestre
+    hist = b3.historico(ano0)
+    if hist.empty:
+        raise RuntimeError("sem a série histórica da B3 (COTAHIST) — verifique a internet")
+    rec = b3.reconstruir(hist, inicio)
+    rec.to_csv(b3.PASTA / "ibov_reconstruida.csv", index=False)
+    try:
+        b3.salvar_oficiais(b3.carteira_atual_b3())
+    except Exception as e:
+        print(f"[b3] carteira oficial atual indisponível ({e.__class__.__name__})")
+    arq_of = b3.PASTA / "ibov_oficial.csv"
+    oficial = pd.read_csv(arq_of) if arq_of.exists() else pd.DataFrame()
+    comp = b3.Composicao(b3.Composicao.combinar(rec, oficial))
+    if verbose and not oficial.empty:
+        cmp = b3.comparar(rec, oficial)
+        if not cmp.empty:
+            print("\nReconstrução x carteira OFICIAL (onde a oficial existe):")
+            print(cmp.to_string(index=False, formatters={"acerto": "{:.0%}".format}))
+
+    tickers = [t.replace(".SA", "") for t in comp.tickers()]
+    ultimo_pregao = hist["data"].max()
+    ultimos = hist[hist["ticker"].isin(tickers)].groupby("ticker")["data"].max()
+    ativos = [t for t in tickers if t in ultimos and (ultimo_pregao - ultimos[t]).days <= 10]
+    # ainda negociados: Yahoo (ajustado por dividendos e desdobramentos)
+    px_y = precos.carregar([f"{t}.SA" for t in ativos], inicio) if ativos else pd.DataFrame()
+    # saíram da bolsa ou o Yahoo não tem: COTAHIST (desdobramentos detectados; SEM dividendos)
+    falta = [t for t in tickers if f"{t}.SA" not in px_y.columns]
+    aj, cru, eventos = b3.precos(hist, tickers)
+    px_c = aj[[t for t in falta if t in aj.columns]].rename(columns=lambda t: f"{t}.SA")
+    px = pd.concat([px_y, px_c], axis=1)
+    px = precos.ffill_vivos(px[px.index >= pd.Timestamp(inicio)].sort_index()).dropna(how="all")
+    bruto = precos.ffill_vivos(cru.rename(columns=lambda t: f"{t}.SA"))
+    sem = [t for t in tickers if f"{t}.SA" not in px.columns]
+    if verbose:
+        print(f"\nIbovespa desde {inicio}: {len(tickers)} papéis passaram pelo índice -> "
+              f"{px_y.shape[1]} com preço do Yahoo, {px_c.shape[1]} só da B3 (saíram da bolsa; sem dividendos), "
+              f"{len(sem)} sem preço" + (f": {' '.join(sem[:15])}" if sem else ""))
+        ev = {t: e for t, e in eventos.items() if t in falta}
+        if ev:
+            print("Desdobramentos/grupamentos detectados nos preços da B3 (confira):")
+            for t, e in list(ev.items())[:20]:
+                print("   ", t, ", ".join(f"{d.date()} x{f:g}" for d, f in e))
+    return px, bruto, comp
+
+
+def ibov_sintetico(px, seed=11):
+    """Composição e 'mortes' inventadas para testar o fluxo sem internet."""
+    import numpy as np, pandas as pd
+    from bot import b3
+    rng = np.random.default_rng(seed)
+    px = px.copy()
+    for c in px.columns[::5]:  # 1 em cada 5 papéis "sai da bolsa" no meio do período
+        morte = px.index[int(len(px) * rng.uniform(0.3, 0.9))]
+        px.loc[px.index > morte, c] = np.nan
+    linhas = []
+    for q in b3.quadrimestres(px.index[0], px.index[-1]):
+        vivos = [c for c in px.columns if pd.notna(px[c].asof(q))]
+        for t in rng.choice(vivos, size=max(1, int(len(vivos) * 0.7)), replace=False):
+            linhas.append({"inicio": q.date(), "fim": (q + pd.DateOffset(months=4) - pd.Timedelta(days=1)).date(),
+                           "ticker": t, "peso": np.nan, "fonte": "sintetica"})
+    return px, b3.Composicao(pd.DataFrame(linhas))
+
+
+def backtest_ibov(cfg, args):
+    args = [a for a in args if a != "ibov"] + ["b3"]
+    return backtest(cfg, args, ibov=True)
+
+
+def ibov_cmd(cfg, args):
+    import pandas as pd
+    from bot import b3
+    if "--importar" in args:
+        arqs = args[args.index("--importar") + 1:]
+        novas = pd.concat([b3.importar_csv_b3(a) for a in arqs], ignore_index=True)
+        b3.salvar_oficiais(novas)
+        print(f"{len(arqs)} arquivo(s), {novas['inicio'].nunique()} quadrimestre(s) oficiais importados.")
+    px, _, comp = carregar_ibov(cfg, cfg["backtest"]["inicio"])
+    r = comp.resumo()
+    print("\nPapéis por quadrimestre (fonte):")
+    print(r.tail(12).to_string())
+    atual = sorted(t.replace(".SA", "") for t in comp.em(pd.Timestamp.now()))
+    print(f"\nCarteira vigente ({len(atual)}): {' '.join(atual)}")
+
+
 def cvm_sintetico(px):
     """Balanços inventados (só para testar o código sem internet)."""
     import numpy as np, pandas as pd
@@ -181,11 +289,27 @@ def fundamentos_cmd(cfg, args):
                   f"DY {fm('dividendYield', 1):>6}  lucro 12m {f['lucro'] / 1e9:7.2f} bi")
 
 
+def capturar_carteira_oficial():
+    """Guarda a carteira oficial do Ibovespa 1x por dia: o histórico oficial cresce sozinho."""
+    from datetime import date
+    from bot import b3
+    marca = b3.PASTA / ".ultima_captura"
+    if marca.exists() and marca.read_text() == str(date.today()):
+        return
+    try:
+        b3.salvar_oficiais(b3.carteira_atual_b3())
+        marca.write_text(str(date.today()))
+    except Exception:
+        pass
+
+
 def main():
     cfg = yaml.safe_load(open("config.yaml", encoding="utf-8"))
     cmd = sys.argv[1] if len(sys.argv) > 1 else "ciclo"
     if cmd == "relatorio":
         return relatorio(cfg)
+    if cmd == "ibov":
+        return ibov_cmd(cfg, sys.argv[2:])
     if cmd == "cvm":
         return cvm_cmd(cfg, sys.argv[2:])
     if cmd == "fundamentos":
@@ -196,11 +320,13 @@ def main():
     if cmd == "loop":
         while True:
             try:
+                capturar_carteira_oficial()
                 motor.ciclo()
             except Exception as e:
                 print("erro no ciclo:", e)
             time.sleep(cfg["intervalo_minutos"] * 60)
     else:
+        capturar_carteira_oficial()
         motor.ciclo()
 
 

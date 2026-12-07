@@ -36,7 +36,9 @@ def simular(px: pd.DataFrame, cdi: pd.Series, fn, params: dict, custos: np.ndarr
     info = {"ir_pago": R$ pagos no caminho, "ir_latente": fração do patrimônio final devida no resgate}.
     """
     idx = px.index
-    rets = px.pct_change().fillna(0).to_numpy()
+    vals = px.to_numpy()
+    rets = px.pct_change(fill_method=None).fillna(0).to_numpy()
+    univ = ctx.get("universo") if ctx else None  # composição histórica do índice (sem sobreviventes)
     taxa_caixa = cdi.reindex(idx).fillna(0).to_numpy()
     n = px.shape[1]
     janela = int(420 * len(idx) / max((idx[-1] - idx[0]).days, 1)) + 5  # ~420 dias corridos em linhas
@@ -77,11 +79,19 @@ def simular(px: pd.DataFrame, cdi: pd.Series, fn, params: dict, custos: np.ndarr
             eq *= bruto
             w = w * (1 + rets[i]) / bruto
             caixa = caixa * (1 + taxa_caixa[i] * (1 - rf)) / bruto
+            # papel deixou de ser negociado (OPA, falência, incorporação): sai pelo último preço
+            mortos = np.nonzero((w > 0) & np.isnan(vals[i]))[0]
+            for j in mortos:
+                if regras.ativo:
+                    valor = w[j] * eq * capital
+                    fisco.venda(cats[j], valor, valor - custo_base[j])
+                caixa, w[j], custo_base[j] = caixa + w[j], 0.0, 0.0
             if dy is not None and aliq_div.any():
                 imp_div = float((w * dy[i] * aliq_div).sum())  # preço ajustado já inclui o dividendo bruto
                 if imp_div > 0:
                     pagar(imp_div * eq * capital)
         if pendente is not None:
+            pendente = np.where(np.isnan(vals[i]), 0.0, pendente)  # não compra papel sem cotação
             delta = pendente - w
             mov = np.abs(delta) > 1e-3
             if regras.ativo:
@@ -101,6 +111,9 @@ def simular(px: pd.DataFrame, cdi: pd.Series, fn, params: dict, custos: np.ndarr
             w, caixa, pendente = pendente, 1 - pendente.sum(), None
         if d in rebal:
             hist = px.iloc[max(0, i - janela): i + 1]  # só o necessário (> maior janela das estratégias)
+            if univ is not None:  # só quem estava no índice NAQUELA data
+                membros = univ.em(d)
+                hist = hist[[c for c in hist.columns if c in membros or not c.endswith(".SA")]]
             alvo = fn(hist, ctx=ctx, **params).reindex(px.columns).fillna(0).to_numpy()
             if alvo.sum() > 1:
                 alvo = alvo / alvo.sum()
@@ -185,7 +198,7 @@ def rodar(px: pd.DataFrame, cdi: pd.Series, cfg_bt: dict, benchmarks: dict, log=
     # Sharpe e escolha de parâmetros contra o CDI líquido de IR (o que o investidor realmente teria)
     cdi_liq = cdi * (1 - regras.aliq_renda_fixa())
 
-    usar = {**ESTRATEGIAS, **(ESTRATEGIAS_FUND if ctx else {})}
+    usar = {**ESTRATEGIAS, **(ESTRATEGIAS_FUND if ctx and "fund" in ctx else {})}
     tarefas = [(nome, p) for nome, (_, grade) in usar.items() for p in grade]
     with ProcessPoolExecutor(max_workers=os.cpu_count()) as ex:
         saidas = list(ex.map(_job, [(px, cdi, n, p, custos, rebal, ctx, ir) for n, p in tarefas]))

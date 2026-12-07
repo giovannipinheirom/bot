@@ -35,6 +35,18 @@ python main.py backtest tudo --sintetico   # preços falsos, só para testar o c
 
 **Como ler:** uma estratégia só presta se tiver Sharpe e queda máxima melhores que `igual` e que as referências (Ibovespa, S&P, BTC parado), e se o retorno ficar bem acima do CDI.
 
+## Ibovespa histórico (sem viés de sobrevivência)
+```bash
+python main.py ibov                         # baixa a série da B3, reconstrói as carteiras e mostra a vigente
+python main.py ibov --importar IBOVDia.csv  # importa carteira oficial baixada do site da B3 (opcional)
+python main.py backtest ibov                # backtest só com quem estava no índice em cada quadrimestre
+```
+- **Composição:** reconstruída para cada quadrimestre (jan/mai/set) pela metodologia do Ibovespa, usando só os 12 meses anteriores: Índice de Negociabilidade no top 85%, presença ≥ 95% dos pregões, volume ≥ 0,1%, preço ≥ R$ 1 (`bot/b3.py`).
+- **Carteiras oficiais:** importadas ou capturadas automaticamente da B3 (o modo ao vivo guarda a carteira do dia 1x por dia). Substituem a reconstruída no mesmo quadrimestre, e o comando `ibov` mostra o acerto da reconstrução.
+- **Preços de quem saiu da bolsa:** vêm da série histórica oficial da B3 (COTAHIST). Desdobramentos são detectados automaticamente e listados para conferência. Esses papéis ficam **sem dividendos**, então o resultado sai um pouco pessimista.
+- **Saída da bolsa:** quando um papel para de ser negociado (OPA, falência, incorporação), a posição vira caixa pelo último preço, com IR sobre o resultado. O preço não fica congelado.
+- **Renomeações** (ex.: BVMF3 → B3SA3) aparecem como saída de um papel e entrada de outro, gerando uma troca a mais.
+
 ## Imposto de renda no backtest
 Ligado por padrão (`bot/impostos.py`, regras em `config.yaml -> impostos`), como pessoa física:
 - **Ações B3:** 15% do lucro líquido do mês; isento se vender até R$ 20 mil no mês; prejuízo compensa lucros futuros.
@@ -67,6 +79,6 @@ python main.py backtest b3          # backtest com ~36 ações da B3, incluindo 
 - No modo ao vivo (`ciclo`/`loop`), ativos em BRL e USD ainda somam sem conversão de câmbio (o backtest já converte).
 - IR simplificado: imposto do mês pago no 1º dia do mês seguinte; JCP tratado como dividendo isento (na prática tem 15% retido na fonte); trocas de parâmetro no walk-forward não geram imposto; o S&P de referência é só preço (sem dividendos).
 - Units (ex.: TAEE11, KLBN11) ficam de fora: o nº de ações da CVM não bate com a cotação da unit.
-- A lista atual de ativos tem viés de sobrevivência: são empresas que deram certo até hoje.
+- Os universos `acoes`, `b3` e `tudo` têm viés de sobrevivência (empresas que existem hoje). Para ações brasileiras, use `ibov`.
 - Fundamentos vêm do Yahoo e às vezes faltam; o mestre então fica neutro.
 - 3 meses de simulação é pouco para provar estratégia — compare sempre com o benchmark (Ibovespa / BTC parado).
