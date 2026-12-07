@@ -35,3 +35,13 @@ pesos:
 
 intervalo_minutos: 60
 banco: simulacao.db
+
+backtest:
+  inicio: "2015-01-01"
+  rebalanceamento: semanal     # diario | semanal | mensal
+  treino_anos: 3               # janela usada para escolher parâmetros no walk-forward
+  custos:                      # por lado, em fração (corretagem + slippage/spread)
+    acoes: 0.0015
+    cripto: 0.0025
+  cdi_fallback_anual: 0.10
+  referencias: {Ibovespa: "^BVSP", "S&P 500 (em R$)": "^GSPC", "BTC parado (em R$)": "BTC-USD"}

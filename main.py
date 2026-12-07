@@ -3,6 +3,7 @@ Uso:
   python main.py ciclo       # roda uma análise + decisões simuladas
   python main.py loop        # roda continuamente (deixe 3 meses)
   python main.py relatorio   # desempenho, operações e ranking dos mestres
+  python main.py backtest [acoes|cripto|tudo] [--sintetico]
 """
 import sys
 import time
@@ -34,11 +35,75 @@ def relatorio(cfg):
         print(f"   {m:14s} sinais={n:5d}  média={avg:+.2f}")
 
 
+def backtest(cfg, args):
+    from pathlib import Path
+    import pandas as pd
+    from bot import precos
+    from bot.backtest import rodar
+
+    bt = cfg["backtest"]
+    universo = next((a for a in args if a in ("acoes", "cripto", "tudo")), "tudo")
+    tickers = {"acoes": cfg["ativos"]["acoes"], "cripto": cfg["ativos"]["cripto"],
+               "tudo": cfg["ativos"]["acoes"] + cfg["ativos"]["cripto"]}[universo]
+    print(f"Backtest '{universo}' desde {bt['inicio']} — baixando dados...")
+    if "--sintetico" in args:
+        print("*** MODO SINTÉTICO: preços inventados, só para testar o código ***")
+        px, cdi = precos.sintetico(tickers, bt["inicio"])
+        refs = {"BTC parado (sint.)": px[[c for c in px if c.startswith("BTC")][0]]} if any(c.startswith("BTC") for c in px) else {}
+    else:
+        px = precos.carregar(tickers, bt["inicio"])
+        cdi = precos.cdi_diario(bt["inicio"], bt["cdi_fallback_anual"])
+        refs = {n: precos.carregar([t], bt["inicio"]).iloc[:, 0] for n, t in bt["referencias"].items()
+                if not (universo == "acoes" and t.endswith("-USD"))}
+    if px.empty:
+        print("Sem dados. Verifique a internet ou rode com --sintetico.")
+        return
+    print(f"{px.shape[1]} ativos, {px.index[0].date()} a {px.index[-1].date()}. Simulando...")
+    tabela, curvas, wf = rodar(px, cdi, bt, refs)
+
+    fmt = tabela.copy()
+    for c in ["retorno_anual", "cdi_anual", "volatilidade", "queda_max", "retorno_total"]:
+        fmt[c] = fmt[c].map(lambda x: f"{x:+.1%}")
+    fmt["sharpe"] = fmt["sharpe"].map(lambda x: f"{x:.2f}")
+    fmt = fmt.loc[tabela.sort_values("sharpe", ascending=False).index]
+    with pd.option_context("display.width", 200, "display.max_colwidth", 60):
+        print("\nResultados FORA DA AMOSTRA (walk-forward), em R$, líquidos de custos:\n")
+        print(fmt[["retorno_anual", "volatilidade", "sharpe", "queda_max", "retorno_total"]].to_string())
+    print(f"\nCDI no período: {tabela['cdi_anual'].iloc[0]:+.1%} a.a.  |  Sharpe = retorno acima do CDI por unidade de risco")
+    print("'(retrospecto)' = parâmetro escolhido olhando o futuro. Diferença grande para o walk-forward = sinal de overfitting.\n")
+    for nome, info in wf.items():
+        print(f"{nome}: ~{info['ops_ano']:.0f} operações/ano, giro {info['giro_ano']:.1f}x/ano")
+        for ini, fim, p, s in info["escolhas"]:
+            print(f"    {ini} → {fim}: {p}  (Sharpe no treino {s:.2f})")
+
+    out = Path("resultados"); out.mkdir(exist_ok=True)
+    pd.DataFrame(curvas).to_csv(out / f"backtest_{universo}.csv")
+    tabela.to_csv(out / f"backtest_{universo}_metricas.csv")
+    try:
+        import matplotlib; matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        fig, ax = plt.subplots(figsize=(12, 6))
+        for k, v in curvas.items():
+            if "retrospecto" in k:
+                continue
+            ax.plot(v.index, v.values, label=k, lw=2.2 if k.startswith("[ref]") else 1.4,
+                    ls="--" if k.startswith("[ref]") else "-")
+        ax.set_yscale("log"); ax.grid(alpha=.3); ax.legend(fontsize=8)
+        ax.set_title(f"Backtest walk-forward — {universo} (R$ 1 inicial, escala log)")
+        fig.tight_layout(); fig.savefig(out / f"backtest_{universo}.png", dpi=120)
+        print(f"\nGráfico: {out / f'backtest_{universo}.png'}")
+    except ImportError:
+        pass
+    print(f"Curvas: {out / f'backtest_{universo}.csv'}")
+
+
 def main():
     cfg = yaml.safe_load(open("config.yaml", encoding="utf-8"))
     cmd = sys.argv[1] if len(sys.argv) > 1 else "ciclo"
     if cmd == "relatorio":
         return relatorio(cfg)
+    if cmd == "backtest":
+        return backtest(cfg, sys.argv[2:])
     motor = Motor(cfg)
     if cmd == "loop":
         while True:
