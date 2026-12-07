@@ -369,6 +369,7 @@ class Composicao:
         self._inicios = np.array(sorted(self.periodos["inicio"].unique()), dtype="datetime64[ns]")
         self._por_inicio = {np.datetime64(i, "ns"): set(g["ticker"]) for i, g in self.periodos.groupby("inicio")}
         self._fim = {np.datetime64(i, "ns"): g["fim"].max() for i, g in self.periodos.groupby("inicio")}
+        self.todos = set(self.periodos["ticker"])
 
     def em(self, data) -> set:
         d = pd.Timestamp(data)

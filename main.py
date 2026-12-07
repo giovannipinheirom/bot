@@ -3,8 +3,9 @@ Uso:
   python main.py ciclo       # roda uma análise + decisões simuladas
   python main.py loop        # roda continuamente (deixe 3 meses)
   python main.py relatorio   # desempenho, operações e ranking dos mestres
-  python main.py backtest [acoes|cripto|tudo|b3|ibov] [--sintetico] [--sem-ir] [--capital 100000]
+  python main.py backtest [acoes|cripto|tudo|b3|ibov|sp500] [--sintetico] [--sem-ir] [--capital 100000]
   python main.py ibov [--importar arq1.csv ...]  # composição histórica do Ibovespa (sem sobreviventes)
+  python main.py sp500 [--importar fotos.csv]    # composição histórica do S&P 500 e cobertura de preços
   python main.py cvm [--atualizar]          # baixa/processa balanços da CVM
   python main.py fundamentos PETR4.SA       # confere os múltiplos históricos de um ticker
 """
@@ -45,16 +46,27 @@ def backtest(cfg, args, ibov=False):
     from bot.backtest import rodar
 
     bt = cfg["backtest"]
-    universo = next((a for a in args if a in ("acoes", "cripto", "tudo", "b3", "ibov")), "tudo")
+    universo = next((a for a in args if a in ("acoes", "cripto", "tudo", "b3", "ibov", "sp500")), "tudo")
     if universo == "ibov":
         return backtest_ibov(cfg, args)
+    sp = universo == "sp500"
     tickers = {"acoes": cfg["ativos"]["acoes"], "cripto": cfg["ativos"]["cripto"],
                "tudo": cfg["ativos"]["acoes"] + cfg["ativos"]["cripto"],
-               "b3": bt.get("universo_b3", [])}[universo]
+               "b3": bt.get("universo_b3", []), "sp500": []}[universo]
     universo = "ibov" if ibov else universo
     print(f"Backtest '{universo}' desde {bt['inicio']} — baixando dados...")
-    comp, bruto_b3, dy_b3 = None, None, None
-    if ibov and "--sintetico" in args:
+    comp, bruto_b3, dy_b3, dy_sp = None, None, None, None
+    if sp and "--sintetico" in args:
+        print("*** MODO SINTÉTICO: preços inventados, só para testar o código ***")
+        px, cdi = precos.sintetico([f"US{k:03d}" for k in range(60)], bt["inicio"])
+        px, comp = sp500_sintetico(px)
+        refs = {}
+    elif sp:
+        px, dy_sp, comp = carregar_sp500(cfg, bt["inicio"])
+        cdi = precos.cdi_diario(bt["inicio"], bt["cdi_fallback_anual"])
+        refs = {n: precos.carregar([t], bt["inicio"]).iloc[:, 0] for n, t in bt["referencias"].items()
+                if t == "^GSPC"}
+    elif ibov and "--sintetico" in args:
         print("*** MODO SINTÉTICO: preços inventados, só para testar o código ***")
         px, cdi = precos.sintetico(tickers + ["MORT3.SA", "FALI3.SA", "OPAX3.SA"], bt["inicio"])
         px, comp = ibov_sintetico(px)
@@ -96,13 +108,16 @@ def backtest(cfg, args, ibov=False):
             print(f"[cvm] fundamentos indisponíveis ({e}); rodando só estratégias de preço.")
     if comp is not None:
         ctx = {**(ctx or {}), "universo": comp}
-        print("Universo: composição histórica do Ibovespa em cada quadrimestre (sem viés de sobrevivência).")
+        print("Universo: composição histórica do " + ("S&P 500 em cada data" if sp else "Ibovespa em cada quadrimestre")
+              + " (sem viés de sobrevivência).")
     from bot.impostos import Regras, categoria
     regras = Regras.de_config(cfg.get("impostos"), ativo="--sem-ir" not in args)
     capital = float(args[args.index("--capital") + 1]) if "--capital" in args else float(bt.get("capital", 10_000))
     dy = None
     com_ir_div = [t for t in px.columns if regras.aliq_dividendos(categoria(t)) > 0]
-    if com_ir_div and "--sintetico" not in args:
+    if dy_sp is not None:  # S&P 500: dividendos já vieram no download em lote (data ex do Yahoo)
+        dy = dy_sp
+    elif com_ir_div and "--sintetico" not in args:
         dy = precos.dividend_yield(com_ir_div, bt["inicio"])
         if dy_b3 is not None:  # papéis que saíram da bolsa: yield estimado pela CVM
             extra = dy_b3[[c for c in dy_b3.columns if c in com_ir_div and c not in dy.columns]]
@@ -241,6 +256,55 @@ def ibov_sintetico(px, seed=11):
     return px, b3.Composicao(pd.DataFrame(linhas))
 
 
+def carregar_sp500(cfg, inicio: str, verbose=True):
+    """Composição histórica do S&P 500 + preços em lote (Yahoo e dados/precos_extras/)."""
+    import pandas as pd
+    from bot import precos, sp500
+    comp = sp500.carregar((cfg.get("sp500") or {}).get("renomeados")).desde(inicio)
+    px, dy = precos.lote_yahoo(comp.tickers(), inicio)
+    if verbose:
+        anos = pd.date_range(inicio, pd.Timestamp.now(), freq="YS")
+        cob = sp500.cobertura(comp, px, [px.index[px.index.searchsorted(a)] for a in anos if a <= px.index[-1]])
+        print(f"\nS&P 500 desde {inicio}: {len(comp.todos)} papéis passaram pelo índice; "
+              f"{px.shape[1]} com preço ({comp.fonte}).")
+        if not cob.empty:
+            print("Cobertura de preços (fração do índice com preço em cada data):")
+            print(cob[["data", "membros", "com_preco", "cobertura"]].to_string(
+                index=False, formatters={"cobertura": "{:.0%}".format}))
+            faltam = sorted(comp.todos - set(px.columns))
+            if faltam:
+                print(f"Sem preço ({len(faltam)}; saíram da bolsa e o Yahoo apagou): {' '.join(faltam[:25])}"
+                      + (" ..." if len(faltam) > 25 else ""))
+                print("-> o que falta é viés de sobrevivência que sobrou. Dá para preencher com arquivos em "
+                      "dados/precos_extras/<TICKER>.csv (Date, Close ajustado em US$, Dividends opcional).")
+    return px, dy, comp
+
+
+def sp500_sintetico(px, seed=5):
+    """Composição e 'mortes' inventadas para testar o fluxo sem internet."""
+    from bot.sp500 import ComposicaoSP
+    px, comp_b3 = ibov_sintetico(px, seed)
+    tira = lambda s: {t.replace(".SA", "") for t in s}
+    inicios = list(comp_b3._inicios)
+    return px, ComposicaoSP(inicios, [tira(comp_b3._por_inicio[i]) for i in comp_b3._inicios], "sintetica")
+
+
+def sp500_cmd(cfg, args):
+    import shutil
+    from bot import sp500
+    if "--importar" in args:
+        arq = args[args.index("--importar") + 1]
+        comp = sp500.importar_fotografias(arq)  # valida antes de copiar
+        sp500.PASTA.mkdir(parents=True, exist_ok=True)
+        shutil.copy(arq, sp500.PASTA / "importada.csv")
+        print(f"Importado: {len(comp.resumo())} composições diferentes. Passa a ter prioridade sobre a Wikipédia "
+              f"(apague {sp500.PASTA / 'importada.csv'} para voltar).")
+    px, _, comp = carregar_sp500(cfg, cfg["backtest"]["inicio"])
+    r = comp.resumo()
+    print(f"\n{len(r)} composições desde {cfg['backtest']['inicio']}; membros por data: "
+          f"mín {r['membros'].min()}, máx {r['membros'].max()} (o normal é ~500-505).")
+
+
 def backtest_ibov(cfg, args):
     args = [a for a in args if a != "ibov"] + ["b3"]
     return backtest(cfg, args, ibov=True)
@@ -331,6 +395,8 @@ def main():
         return relatorio(cfg)
     if cmd == "ibov":
         return ibov_cmd(cfg, sys.argv[2:])
+    if cmd == "sp500":
+        return sp500_cmd(cfg, sys.argv[2:])
     if cmd == "cvm":
         return cvm_cmd(cfg, sys.argv[2:])
     if cmd == "fundamentos":

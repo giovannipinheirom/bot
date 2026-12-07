@@ -178,3 +178,85 @@ def dividend_yield(tickers: list[str], inicio: str) -> pd.DataFrame:
         if s is not None and len(s):
             cols[t] = s
     return pd.DataFrame(cols).fillna(0.0)
+
+
+# ---------------------------------------------------------------- lote (S&P 500: centenas de papéis)
+LOTE = Path("dados/lote")
+EXTRAS = Path("dados/precos_extras")
+
+
+def _ler_extra(t: str) -> pd.DataFrame | None:
+    """Preço de fonte própria para papéis que o Yahoo apagou: dados/precos_extras/<TICKER>.csv
+    com colunas Date, Close (em US$, já ajustado por dividendos e desdobramentos) e, opcional, Dividends."""
+    arq = EXTRAS / f"{t}.csv"
+    if not arq.exists():
+        return None
+    df = pd.read_csv(arq, index_col=0, parse_dates=True)
+    df.columns = [c.strip() for c in df.columns]
+    out = pd.DataFrame({"Adj Close": df["Close"]})
+    out["dy"] = (df["Dividends"] / df["Close"].shift()).fillna(0.0) if "Dividends" in df else 0.0
+    return out
+
+
+def _baixar_lote(tickers: list[str], inicio: str) -> dict:
+    import yfinance as yf
+    df = yf.download(tickers, start=inicio, interval="1d", progress=False, auto_adjust=False,
+                     actions=True, group_by="ticker", threads=True)
+    out = {}
+    if df is None or df.empty:
+        return out
+    for t in tickers:
+        try:
+            d = df[t] if isinstance(df.columns, pd.MultiIndex) else df
+        except KeyError:
+            continue
+        d = d.dropna(subset=["Close"])
+        if d.empty:
+            continue
+        d.index = pd.to_datetime(d.index).tz_localize(None)
+        div = d["Dividends"] if "Dividends" in d else pd.Series(0.0, index=d.index)
+        out[t] = pd.DataFrame({"Adj Close": d["Adj Close"], "dy": (div / d["Close"].shift()).fillna(0.0)})
+    return out
+
+
+def lote_yahoo(tickers: list[str], inicio: str, em_reais: bool = True, tamanho: int = 100):
+    """(preços ajustados por dividendos, dividend yield na data ex). Cache por papel em dados/lote/."""
+    LOTE.mkdir(parents=True, exist_ok=True)
+    dados, baixar = {}, []
+    agora = datetime.now().timestamp()
+    for t in tickers:
+        extra = _ler_extra(t)
+        arq, vazio = LOTE / f"{t}.csv", LOTE / f"{t}.vazio"
+        if extra is not None:
+            dados[t] = extra
+        elif arq.exists() and agora - arq.stat().st_mtime < 20 * 3600:
+            dados[t] = pd.read_csv(arq, index_col=0, parse_dates=True)
+        elif vazio.exists() and agora - vazio.stat().st_mtime < 7 * 86400:
+            continue  # Yahoo não tinha este papel há pouco tempo: não pergunta de novo
+        else:
+            baixar.append(t)
+    for k in range(0, len(baixar), tamanho):
+        parte = baixar[k:k + tamanho]
+        print(f"[yahoo] baixando {k + len(parte)}/{len(baixar)}...")
+        try:
+            novos = _baixar_lote(parte, inicio)
+        except Exception as e:
+            print(f"[yahoo] falha no lote ({e.__class__.__name__})")
+            novos = {}
+        for t in parte:
+            if t in novos:
+                novos[t].to_csv(LOTE / f"{t}.csv")
+                dados[t] = novos[t]
+            elif (LOTE / f"{t}.csv").exists():
+                dados[t] = pd.read_csv(LOTE / f"{t}.csv", index_col=0, parse_dates=True)  # cache antigo
+            else:
+                (LOTE / f"{t}.vazio").touch()
+    if not dados:
+        return pd.DataFrame(), pd.DataFrame()
+    px = pd.DataFrame({t: d["Adj Close"] for t, d in dados.items()}).sort_index()
+    dy = pd.DataFrame({t: d["dy"] for t, d in dados.items()}).reindex(px.index).fillna(0.0)
+    if em_reais:
+        usd = dolar(inicio)
+        px = px.mul(usd.reindex(px.index.union(usd.index)).ffill().reindex(px.index), axis=0)
+    px = px[px.index >= pd.Timestamp(inicio)]
+    return ffill_vivos(px).dropna(how="all"), dy[dy.index >= pd.Timestamp(inicio)]

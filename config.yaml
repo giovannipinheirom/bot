@@ -79,3 +79,8 @@ impostos:
   dividendos_br: 0.0
   dividendos_exterior: 0.30    # retido nos EUA (sem tratado com o Brasil)
   renda_fixa: 0.15             # sobre o rendimento do caixa (CDI)
+
+sp500:
+  # Troca de ticker da MESMA empresa (histórico no Yahoo fica no símbolo novo). Já há uma lista
+  # embutida em bot/sp500.py; acrescente aqui as que o comando "python main.py sp500" apontar.
+  renomeados: {}

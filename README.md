@@ -48,6 +48,17 @@ python main.py backtest ibov                # backtest só com quem estava no í
 - **Saída da bolsa:** quando um papel para de ser negociado (OPA, falência, incorporação), a posição vira caixa pelo último preço, com IR sobre o resultado. O preço não fica congelado.
 - **Renomeações** (ex.: BVMF3 → B3SA3) aparecem como saída de um papel e entrada de outro, gerando uma troca a mais.
 
+## S&P 500 histórico
+```bash
+python main.py sp500                          # reconstrói a composição e mostra a cobertura de preços
+python main.py sp500 --importar fotos.csv     # opcional: composição diária pronta (colunas date,tickers)
+python main.py backtest sp500                 # backtest só com quem estava no índice em cada data
+```
+- **Composição:** a lista atual e a tabela de mudanças da Wikipédia, desfeitas de trás para frente (`bot/sp500.py`). É mais confiável a partir dos anos 2000. Um arquivo importado (por exemplo, do repositório público fja05680/sp500) tem prioridade.
+- **Tickers trocados** (FB → META) são normalizados para o símbolo atual. Há uma lista embutida, e o comando avisa quando uma entrada não bate; complete em `config.yaml -> sp500.renomeados`.
+- **Preços:** Yahoo em lote (centenas de papéis numa chamada, já com os dividendos na data ex, para o retorno e para os 30% retidos).
+- **Limitação importante:** o Yahoo apaga empresas compradas ou falidas, e não há equivalente gratuito ao COTAHIST da B3. O comando mostra a **cobertura** (fração do índice com preço em cada ano) e a lista do que falta. Esse é o viés de sobrevivência que sobra. Para preencher, coloque arquivos em `dados/precos_extras/<TICKER>.csv` (colunas Date, Close ajustado em US$, Dividends opcional).
+
 ## Imposto de renda no backtest
 Ligado por padrão (`bot/impostos.py`, regras em `config.yaml -> impostos`), como pessoa física:
 - **Ações B3:** 15% do lucro líquido do mês; isento se vender até R$ 20 mil no mês; prejuízo compensa lucros futuros.
@@ -80,6 +91,6 @@ python main.py backtest b3          # backtest com ~36 ações da B3, incluindo 
 - No modo ao vivo (`ciclo`/`loop`), ativos em BRL e USD ainda somam sem conversão de câmbio (o backtest já converte).
 - IR simplificado: imposto do mês pago no 1º dia do mês seguinte; JCP tratado como dividendo isento (na prática tem 15% retido na fonte); trocas de parâmetro no walk-forward não geram imposto; o S&P de referência é só preço (sem dividendos).
 - Units (ex.: TAEE11, KLBN11) ficam de fora: o nº de ações da CVM não bate com a cotação da unit.
-- Os universos `acoes`, `b3` e `tudo` têm viés de sobrevivência (empresas que existem hoje). Para ações brasileiras, use `ibov`.
+- Os universos `acoes`, `b3` e `tudo` têm viés de sobrevivência (empresas que existem hoje). Para ações brasileiras use `ibov`; para americanas, `sp500` (que ainda perde as empresas que o Yahoo apagou: veja a cobertura).
 - Fundamentos vêm do Yahoo e às vezes faltam; o mestre então fica neutro.
 - 3 meses de simulação é pouco para provar estratégia — compare sempre com o benchmark (Ibovespa / BTC parado).

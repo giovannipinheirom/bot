@@ -113,7 +113,8 @@ def simular(px: pd.DataFrame, cdi: pd.Series, fn, params: dict, custos: np.ndarr
             hist = px.iloc[max(0, i - janela): i + 1]  # só o necessário (> maior janela das estratégias)
             if univ is not None:  # só quem estava no índice NAQUELA data
                 membros = univ.em(d)
-                hist = hist[[c for c in hist.columns if c in membros or not c.endswith(".SA")]]
+                # filtra só papéis do índice; o resto (ex.: cripto numa carteira mista) passa direto
+                hist = hist[[c for c in hist.columns if c in membros or c not in univ.todos]]
             alvo = fn(hist, ctx=ctx, **params).reindex(px.columns).fillna(0).to_numpy()
             if alvo.sum() > 1:
                 alvo = alvo / alvo.sum()
