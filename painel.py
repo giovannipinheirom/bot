@@ -31,14 +31,14 @@ st.set_page_config(page_title="BOT // TERMINAL", layout="wide", initial_sidebar_
 
 st.markdown(f"""<style>
 code, pre, .barra, .kpis, .nota, .erro {{ font-family: 'JetBrains Mono','Cascadia Mono',Consolas,'DejaVu Sans Mono',monospace !important; }}
-#MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"] {{ display: none; }}
+#MainMenu, footer, [data-testid="stToolbarActions"], [data-testid="stDecoration"] {{ display: none; }}
+[data-testid="stExpandSidebarButton"] {{ color: {AMBAR}; }}
 header[data-testid="stHeader"] {{ background: transparent; height: 2.2rem; }}
 .block-container {{ padding-top: 2.4rem; padding-bottom: 1rem; max-width: 100%; }}
 h1, h2, h3, h4 {{ font-weight: 600 !important; letter-spacing: .04em; text-transform: uppercase; }}
 h3 {{ font-size: .85rem !important; color: {AMBAR}; border-bottom: 1px solid #262b33; padding-bottom: .25rem; }}
 .stTabs [data-baseweb="tab"] {{ text-transform: uppercase; font-size: .78rem; letter-spacing: .06em; }}
 .stButton button {{ text-transform: uppercase; letter-spacing: .06em; font-size: .75rem; }}
-[data-testid="stSidebar"] {{ min-width: 290px; max-width: 290px; }}
 .barra {{ display:flex; gap:1.6rem; flex-wrap:wrap; border:1px solid #262b33; background:#0f1317;
   padding:.35rem .7rem; font-size:.75rem; color:{CINZA}; text-transform:uppercase; letter-spacing:.05em; }}
 .barra b {{ color:#e6e6e6; font-weight:600; }}
