@@ -259,3 +259,30 @@ def latente_comprar_e_segurar(curva: pd.Series, cat: str, regras: Regras, capita
     final = capital * float(curva.iloc[-1] / curva.iloc[0])
     f = Fisco(regras)
     return f.resgate_total([(cat, final, final - capital)]) / final
+
+
+MERCADOS_BT = {"ibov": ("IBOVESPA", "Ibovespa"), "sp500": ("S&P 500", "S&P 500"), "cripto_hist": ("CRIPTO", "BTC")}
+
+
+def resumo_mercados(pasta) -> pd.DataFrame:
+    """Uma linha por mercado já testado: a melhor estratégia honesta (walk-forward, sem retrospecto) contra
+    comprar o índice e parar e contra o CDI líquido. Lê resultados/backtest_<mercado>_metricas.csv."""
+    from pathlib import Path
+    linhas = []
+    for u, (nome, ref) in MERCADOS_BT.items():
+        arq = Path(pasta) / f"backtest_{u}_metricas.csv"
+        if not arq.exists():
+            continue
+        m = pd.read_csv(arq, index_col=0)
+        est = m[~m.index.str.startswith("[ref]") & ~m.index.str.contains("retrospecto")]
+        if est.empty:
+            continue
+        melhor = est["retorno_anual"].idxmax()
+        r_ref = next((m.loc[i, "retorno_anual"] for i in m.index if i.startswith("[ref]") and ref in i), np.nan)
+        r_cdi = m.loc["[ref] CDI", "retorno_anual"] if "[ref] CDI" in m.index else np.nan
+        b = m.loc[melhor]
+        linhas.append({"mercado": nome, "melhor_estrategia": melhor, "retorno_anual": b["retorno_anual"],
+                       "queda_max": b["queda_max"], "indice_parado": r_ref, "cdi_liquido": r_cdi,
+                       "vs_indice": b["retorno_anual"] - r_ref, "vs_cdi": b["retorno_anual"] - r_cdi,
+                       "gerado_em": pd.Timestamp(arq.stat().st_mtime, unit="s").strftime("%d/%m/%Y")})
+    return pd.DataFrame(linhas)

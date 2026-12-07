@@ -92,6 +92,9 @@ candidatos pelos mestres. `modo: fixo` volta à lista de `ativos`.
 de versão antiga (que somava US$ com R$) é recusado com aviso: troque `banco:` no config para recomeçar.
 
 ## Backtest (rode isto primeiro)
+`python main.py backtest todos` (ou TODOS no painel) testa Ibovespa, S&P 500 e cripto, um depois do outro,
+e mostra um resumo: a melhor estratégia honesta de cada mercado contra comprar o índice e parar e contra o CDI.
+
 ```bash
 python main.py backtest cripto      # ou: acoes | tudo
 python main.py backtest tudo --sintetico   # preços falsos, só para testar o código

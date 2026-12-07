@@ -247,8 +247,8 @@ with st.sidebar:
     nota("mede o acerto de cada mestre desde o início do backtest (Ibovespa, S&P 500 e cripto)")
 
     secao("BACKTEST")
-    uni = st.selectbox("universo", ["ibov", "sp500", "cripto_hist", "tudo"], label_visibility="collapsed",
-                       format_func={"ibov": "IBOVESPA HISTÓRICO", "sp500": "S&P 500 HISTÓRICO",
+    uni = st.selectbox("universo", ["todos", "ibov", "sp500", "cripto_hist", "tudo"], label_visibility="collapsed",
+                       format_func={"todos": "TODOS: IBOV + S&P + CRIPTO", "ibov": "IBOVESPA HISTÓRICO", "sp500": "S&P 500 HISTÓRICO",
                                     "cripto_hist": "CRIPTO TOP 20 HISTÓRICO", "tudo": "LISTA FIXA (config)"}.get)
     sem_ir = st.checkbox("sem imposto de renda")
     if st.button("EXECUTAR BACKTEST", width="stretch"):
@@ -482,8 +482,24 @@ def aba_backtest():
     if not feitos:
         nota("nenhum backtest: escolha o universo em BACKTEST e execute")
         return
+    from bot.backtest import MERCADOS_BT, resumo_mercados
+    r = resumo_mercados(res)
+    if not r.empty:
+        secao("RESUMO POR MERCADO — MELHOR ESTRATÉGIA HONESTA x ÍNDICE PARADO x CDI (ganho por ano)")
+        t = r[["mercado", "melhor_estrategia", "retorno_anual", "indice_parado", "cdi_liquido", "vs_indice", "vs_cdi",
+               "queda_max", "gerado_em"]].copy()
+        t.columns = ["MERCADO", "MELHOR ESTRATÉGIA", "ESTRATÉGIA", "ÍNDICE PARADO", "CDI LÍQ.", "VS ÍNDICE", "VS CDI",
+                     "QUEDA MÁX", "GERADO EM"]
+        f = lambda x: pct(x, 1)  # noqa: E731
+        st.dataframe(estilo(t, {c: f for c in ["ESTRATÉGIA", "ÍNDICE PARADO", "CDI LÍQ.", "VS ÍNDICE", "VS CDI",
+                                                "QUEDA MÁX"]}, ["VS ÍNDICE", "VS CDI"]), hide_index=True, width="stretch")
+        faltam = [n for u, (n, _) in MERCADOS_BT.items() if n not in set(r["mercado"])]
+        nota("VS CDI negativo = a estratégia correu risco e ganhou menos que a renda fixa"
+             + (f" · ainda não testado: {', '.join(faltam)} (use TODOS em BACKTEST)" if faltam else ""))
+        secao("DETALHE")
+    nomes_bt = {u: n for u, (n, _) in MERCADOS_BT.items()}
     qual = st.radio("resultado", feitos, horizontal=True, label_visibility="collapsed",
-                    format_func=lambda x: x.upper())
+                    format_func=lambda x: nomes_bt.get(x, x.upper()))
     arq_m = res / f"backtest_{qual}_metricas.csv"
     m = pd.read_csv(arq_m, index_col=0)
     nota(f"gerado em {datetime.fromtimestamp(arq_m.stat().st_mtime):%d/%m/%Y %H:%M} · fora da amostra "

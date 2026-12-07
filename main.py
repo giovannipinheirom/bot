@@ -352,6 +352,29 @@ def sp500_cmd(cfg, args):
           f"mín {r['membros'].min()}, máx {r['membros'].max()} (o normal é ~500-505).")
 
 
+def backtest_todos(cfg, args):
+    """Ibovespa, S&P 500 e cripto, um depois do outro (se um falhar, segue), e o resumo comparando os três."""
+    import traceback
+    import pandas as pd
+    from bot.backtest import MERCADOS_BT, resumo_mercados
+    resto = [a for a in args if a != "todos"]
+    for u, (nome, _) in MERCADOS_BT.items():
+        print(f"\n{'=' * 78}\n  BACKTEST {nome}\n{'=' * 78}")
+        try:
+            backtest(cfg, [u] + resto)
+        except Exception:
+            traceback.print_exc()
+            print(f"[{nome}] falhou: seguindo para o próximo mercado")
+    r = resumo_mercados("resultados")
+    if r.empty:
+        return
+    print(f"\n{'=' * 78}\n  RESUMO — melhor estratégia honesta de cada mercado (ganho por ano)\n{'=' * 78}")
+    f = lambda v: "   —  " if pd.isna(v) else f"{v:+6.1%}"  # noqa: E731
+    for _, x in r.iterrows():
+        print(f"{x['mercado']:9s} {x['melhor_estrategia'][:28]:28s} {f(x['retorno_anual'])}  | índice parado "
+              f"{f(x['indice_parado'])} | CDI {f(x['cdi_liquido'])} | queda máx {f(x['queda_max'])}")
+
+
 def backtest_ibov(cfg, args):
     args = [a for a in args if a != "ibov"] + ["b3"]
     return backtest(cfg, args, ibov=True)
@@ -535,6 +558,8 @@ def main():
     if cmd == "fundamentos":
         return fundamentos_cmd(cfg, sys.argv[2:])
     if cmd == "backtest":
+        if "todos" in sys.argv[2:]:
+            return backtest_todos(cfg, sys.argv[2:])
         return backtest(cfg, sys.argv[2:])
     from datetime import datetime
     from bot.trava import Ocupado, trava
