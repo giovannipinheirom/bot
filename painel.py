@@ -300,7 +300,7 @@ if acao:
     executar(acao)
 
 abas = st.tabs(["[1] CARTEIRA", "[2] ORDENS", "[3] SINAIS", "[4] UNIVERSO", "[5] BACKTEST", "[6] LOG",
-               "[7] APRENDIZADO"])
+               "[7] APRENDIZADO", "[8] NOTÍCIAS"])
 
 
 def protegido(fn):
@@ -539,7 +539,9 @@ def aba_aprendizado():
     secao(f"PESOS POR MESTRE — {ult}")
     mk = st.radio("mercado", [m for m in ["ibov", "sp500", "cripto"] if m in set(atual["mercado"])],
                   horizontal=True, label_visibility="collapsed", format_func=nomes.get)
-    a = atual[(atual["mercado"] == mk) & (atual["mestre"] != "_score")].copy()
+    tipos = atual[(atual["mercado"] == mk) & atual["mestre"].str.startswith("llm:")].copy()
+    a = atual[(atual["mercado"] == mk) & (atual["mestre"] != "_score")
+              & ~atual["mestre"].str.startswith("llm:")].copy()
     num_cols = ["peso", "peso_base", "ic_hist", "n_hist", "ic_vivo", "n_vivo", "acerto_vivo"]
     a[num_cols] = a[num_cols].apply(pd.to_numeric, errors="coerce")
     a["var"] = a["peso"] / a["peso_base"] - 1
@@ -559,7 +561,20 @@ def aba_aprendizado():
     nota("IC HIST: acerto medido no passado (CALIBRAR). IC VIVO: acerto nas previsões reais deste bot. "
          "Peso sobe com IC positivo e desce com negativo, mais quanto mais evidência; muda no máx. "
          f"{float(ap.get('passo_max', 0.10)):.0%} por dia. O LLM só é medido ao vivo.")
-    hist = pa[(pa["mercado"] == mk) & (pa["mestre"] != "_score")].copy()
+    if not tipos.empty:
+        secao("O LLM ACERTA EM QUE TIPO DE NOTÍCIA?")
+        c = ["peso", "ic_vivo", "n_vivo", "acerto_vivo"]
+        tipos[c] = tipos[c].apply(pd.to_numeric, errors="coerce")
+        tipos = tipos.sort_values("peso", ascending=False)
+        t = pd.DataFrame({"TIPO": tipos["mestre"].str[4:].str.upper(), "NOTÍCIAS CONFERIDAS": tipos["n_vivo"],
+                          "ACERTO": tipos["acerto_vivo"], "PESO": tipos["peso"]})
+        st.dataframe(estilo(t, {"NOTÍCIAS CONFERIDAS": lambda x: num(x, 0), "ACERTO": lambda x: pct(x, 0, False),
+                                "PESO": lambda x: num(x, 2)}).apply(
+            lambda col, o=t["PESO"]: [cor(v - 1) if pd.notna(v) and abs(v - 1) > 0.05 else f"color: {CINZA}"
+                                      for v in o], subset=["PESO"]), hide_index=True, width="stretch")
+        nota("ACERTO: quando o LLM disse 'notícia boa', o ativo bateu o mercado nos dias seguintes (e vice-versa). "
+             "PESO 1 = neutro; acima de 1 a opinião dele nesse tipo conta mais, 0 = ignorada.")
+    hist = pa[(pa["mercado"] == mk) & (pa["mestre"] != "_score") & ~pa["mestre"].str.startswith("llm:")].copy()
     if hist["data"].nunique() > 1:
         hist["data"] = pd.to_datetime(hist["data"])
         st.altair_chart(alt.Chart(hist).mark_line(strokeWidth=1.3).encode(
@@ -602,7 +617,55 @@ def aba_aprendizado():
                      width="stretch")
 
 
+# ============================================================================ [8] notícias
+def aba_noticias():
+    nc = CFG.get("noticias") or {}
+    dias = int(nc.get("dias", 3))
+    tot = consulta("""SELECT COUNT(*) AS n, SUM(analisado_em IS NOT NULL AND tipo != 'antiga') AS lidas,
+                             SUM(analisado_em IS NULL) AS fila, SUM(relevante = 1) AS relevantes,
+                             SUM(fonte = 'CVM') AS cvm FROM noticias""")
+    if tot.empty or not tot["n"].iloc[0]:
+        nota("nenhuma notícia guardada ainda: elas são coletadas a cada ciclo (precisa do LLM ligado)")
+        return
+    r = tot.iloc[0].fillna(0)
+    nota(f"MEMÓRIA: {int(r['n'])} notícias guardadas · {int(r['lidas'])} lidas pelo LLM · {int(r['relevantes'])} "
+         f"relevantes · {int(r['cvm'])} documentos da CVM · {int(r['fila'])} na fila para os próximos ciclos")
+    c1, c2, c3 = st.columns([2, 2, 3])
+    so_rel = c1.toggle("só relevantes", value=True)
+    fonte = c2.selectbox("fonte", ["todas", "CVM", "outras"], label_visibility="collapsed")
+    busca = c3.text_input("ativo", placeholder="filtrar por ativo (ex.: PETR4)", label_visibility="collapsed")
+    df = consulta("""SELECT publicado, ticker, fonte, tipo, sentimento, confianca, relevante, gatilho, resumo, titulo,
+                            link FROM noticias WHERE analisado_em IS NOT NULL AND tipo != 'antiga'
+                     ORDER BY publicado DESC LIMIT 2000""")
+    if so_rel:
+        df = df[df["relevante"] == 1]
+    if fonte == "CVM":
+        df = df[df["fonte"] == "CVM"]
+    elif fonte == "outras":
+        df = df[df["fonte"] != "CVM"]
+    if busca.strip():
+        df = df[df["ticker"].str.contains(busca.strip().upper(), regex=False)]
+    secao(f"NOTÍCIAS LIDAS PELO LLM ({len(df)})")
+    if df.empty:
+        nota("nada com esses filtros")
+        return
+    t = pd.DataFrame({
+        "DATA": [d.strftime("%d/%m") + ("" if (d.hour, d.minute) == (0, 0) else d.strftime(" %H:%M"))
+                 if pd.notna(d) else "—" for d in pd.to_datetime(df["publicado"], errors="coerce", format="mixed")],
+        "ATIVO": df["ticker"].str.replace(".SA", "", regex=False), "FONTE": df["fonte"].str[:18],
+        "TIPO": df["tipo"].str.upper(), "SENT": pd.to_numeric(df["sentimento"], errors="coerce"),
+        "CONF": pd.to_numeric(df["confianca"], errors="coerce"),
+        "GATILHO": ["SIM" if g else "" for g in df["gatilho"].fillna(0)],
+        "RESUMO DO LLM": df["resumo"].fillna(""), "TÍTULO": df["titulo"], "LINK": df["link"]})
+    st.dataframe(estilo(t, {"SENT": lambda x: num(x, 2, True), "CONF": lambda x: pct(x, 0, False)}, ["SENT"]),
+                 hide_index=True, width="stretch", height=min(520, 38 + 35 * len(t)),
+                 column_config={"LINK": st.column_config.LinkColumn("LINK", display_text="abrir")})
+    nota(f"SENT: -1 muito ruim a +1 muito boa para a ação · CONF: certeza do LLM · GATILHO: a notícia pôs o ativo "
+         f"na análise mesmo sem nota alta dos mestres · o voto perde metade da força a cada "
+         f"{int(nc.get('meia_vida_horas', 36))}h e some após {dias} dia(s)")
+
+
 for aba, fn in zip(abas, [aba_carteira, aba_ordens, aba_sinais, aba_universo, aba_backtest, aba_log,
-                          aba_aprendizado]):
+                          aba_aprendizado, aba_noticias]):
     with aba:
         protegido(fn)

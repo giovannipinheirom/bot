@@ -54,6 +54,18 @@ aprendizado:
   passo_max: 0.10         # o peso muda no máx. 10% por dia
   peso_max_x: 3.0         # no máx. 3x o peso base
 
+noticias:
+  dias: 3                 # só notícias dos últimos 3 dias contam
+  meia_vida_horas: 36     # o voto de uma notícia perde metade da força a cada 36h
+  max_por_ciclo: 40       # no máx. 40 notícias novas lidas pelo LLM por ciclo (o resto fica na fila)
+  ler_texto: true         # abre o link e lê o texto, não só o título
+  max_caracteres: 4000    # quanto do texto vai para o LLM
+  fatos_relevantes: true  # documentos oficiais da CVM (fato relevante, comunicado, resultado...)
+  gatilho: true           # notícia nova põe o ativo na análise do LLM mesmo com nota baixa dos mestres
+  max_gatilhos: 10        # no máx. 10 ativos extras por ciclo por causa de notícia
+  por_ativo: 8            # notícias buscadas por ativo
+  nomes: {}               # nome de busca manual, se o automático errar. Ex.: {"ITUB4.SA": "Itaú Unibanco"}
+
 intervalo_minutos: 60
 banco: simulacao.db
 

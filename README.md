@@ -3,7 +3,7 @@
 Simula operações (sem dinheiro real) combinando:
 - **10 "mestres"** — regras inspiradas nos princípios públicos de Buffett, Graham, Lynch, Barsi, O'Neil, Dalio, Paul Tudor Jones, Saylor, Cathie Wood e Raoul Pal (`bot/strategies.py`)
 - **Indicadores** — médias 50/200, RSI, MACD, volatilidade, drawdown (`bot/indicators.py`)
-- **Notícias** — Google News RSS, analisadas pelo **Llama local via Ollama** (`bot/news.py`, `bot/llm.py`)
+- **Notícias** — fatos relevantes da CVM, Google News (por nome da empresa), Yahoo e feeds de mercado, lidas pelo **Llama local via Ollama** (`bot/noticias.py`, `bot/llm.py`)
 - **Gestão de risco** — limite por posição, stop loss, take profit, taxas (`config.yaml`)
 - Tudo registrado em SQLite (`simulacao.db`): operações, patrimônio e o sinal de cada mestre
 
@@ -31,6 +31,7 @@ Outros sistemas: `python -m streamlit run painel.py`.
 - `[1] CARTEIRA` posições com P/L, peso, stop e distância até o stop; patrimônio e curva de queda.
   `[2] ORDENS` com filtros. `[3] SINAIS` voto de cada mestre, sinal e calibração dos pesos.
   `[4] UNIVERSO`. `[5] BACKTEST` métricas e curvas (log). `[6] LOG` saída do loop, ao vivo.
+  `[7] APRENDIZADO` acerto e pesos. `[8] NOTÍCIAS` o que o LLM leu, com tipo, sentimento e resumo.
 - O painel só **lê** o banco. Ciclo, loop e backtest rodam como processos `main.py` separados; o loop
   roda em segundo plano (continua com o navegador fechado) e grava em `dados/loop.log`.
 - Trava `dados/ciclo.lock`: nunca há dois ciclos ao mesmo tempo na mesma carteira (o botão de ciclo
@@ -50,6 +51,23 @@ Outros sistemas: `python -m streamlit run painel.py`.
 5. **Ordens:** cada compra/venda é conferida 21 dias depois (a compra bateu o mercado? a venda evitou perda?).
    Stops, take profit e limiares **não** mudam sozinhos: o painel mostra sugestões.
 Painel: aba `[7] APRENDIZADO`. Desligar: `aprendizado.ativo: false`.
+
+## Notícias (como o LLM lê)
+- **Fontes:** documentos oficiais da CVM (fato relevante, comunicado ao mercado, resultados, proventos...) dos
+  ativos da B3, pelo arquivo IPE do portal de dados abertos; Google News buscando pelo **nome** da empresa
+  (não só pelo código); Yahoo para ações dos EUA; e feeds gerais (`noticias.feeds_gerais`) que citem um ativo
+  pelo nome ou código. A CVM informa o **dia** da entrega, não a hora.
+- **Memória:** cada notícia fica guardada (tabela `noticias`); o LLM lê cada uma **uma vez só** e reage só ao
+  que é novo. O voto do ativo junta as notícias dos últimos `dias`, perdendo metade da força a cada
+  `meia_vida_horas`. Se o Ollama cair, as notícias ficam na fila para o próximo ciclo.
+- **Texto completo:** abre o link e lê o texto (até `max_caracteres`); PDFs da CVM via `pypdf`. Quando o link
+  não abre (ex.: Google News sem redirecionamento), usa título e resumo.
+- **Gatilho:** notícia nova da CVM ou de feed geral sobre um ativo do índice o coloca na análise do LLM no
+  mesmo ciclo, mesmo com nota baixa dos mestres (até `max_gatilhos` por ciclo).
+- **Tipo de evento:** o LLM classifica (resultado, dividendos, dívida, aquisição, processo, gestão, operacional,
+  setor/macro, outro). O aprendizado mede, por mercado, se o ativo bateu o mercado depois de cada tipo e ajusta
+  o peso do tipo (`llm:<tipo>`): tipo em que o LLM erra perde peso, até zero.
+- Orçamento: até `max_por_ciclo` notícias novas lidas por ciclo. Configuração em `noticias:` no `config.yaml`.
 
 ## Modo ao vivo pelos índices
 Com `universo.modo: indices` no `config.yaml`, o `ciclo`/`loop` não usa mais a lista escolhida a dedo:
@@ -153,4 +171,5 @@ python main.py backtest b3          # backtest com ~36 ações da B3, incluindo 
 - Units (ex.: TAEE11, KLBN11) ficam de fora: o nº de ações da CVM não bate com a cotação da unit.
 - Os universos `acoes`, `b3` e `tudo` têm viés de sobrevivência (empresas que existem hoje). Para ações brasileiras use `ibov`; para americanas, `sp500` (que ainda perde as empresas que o Yahoo apagou: veja a cobertura); para cripto, `cripto_hist`.
 - Fundamentos vêm do Yahoo e às vezes faltam; o mestre então fica neutro.
+- Notícias: o peso por tipo só se move com dezenas de notícias conferidas (21 dias depois); feeds de sites mudam de endereço sem aviso; a 1ª rodada lê muitas notícias e é lenta.
 - 3 meses de simulação é pouco para provar estratégia — compare sempre com o benchmark (Ibovespa / BTC parado).

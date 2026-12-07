@@ -101,6 +101,10 @@ def motor_falso(tmp_path, monkeypatch):
     monkeypatch.setattr(data, "preparar_fundamentos", lambda tks: None)
     monkeypatch.setattr(data, "fundamentos", lambda tk, p=None: {})
     monkeypatch.setattr(engine.news, "manchetes", lambda tk: ["x"])
+    from bot import noticias as nt
+    monkeypatch.setattr(nt.Noticias, "gatilhos", lambda self, u, log=print: set())
+    monkeypatch.setattr(nt.Noticias, "coletar", lambda self, tks, log=print: 0)
+    monkeypatch.setattr(nt.Noticias, "analisar", lambda self, pr, tec, log=print: 0)
     # todos com score alto (compra), exceto NVDA (venda)
     monkeypatch.setattr(engine.strategies, "avaliar",
                         lambda tk, t, f: {"m": (-0.9 if tk == "NVDA" else 0.8, "teste")})
@@ -113,7 +117,7 @@ def test_sai_do_indice_vende_e_converte_cambio(tmp_path, monkeypatch, motor_fals
     monkeypatch.setattr(universo, "atual", lambda cfg, ind, log=print: {"sp500": {"AAPL", "MSFT"}})
     m = engine.Motor(cfg)
     llm = []
-    monkeypatch.setattr(m.llm, "sentimento", lambda tk, h, t: (llm.append(tk) or (0.0, "")))
+    monkeypatch.setattr(m.noticias, "voto", lambda tk, pesos=None: (llm.append(tk) or (0.0, "")))
     m.cart.db.execute("INSERT INTO posicoes VALUES('NVDA', 10, 400.0)")      # saiu do S&P (no teste)
     m.cart.db.execute("INSERT INTO posicoes VALUES('PETR4.SA', 10, 40.0)")   # Ibovespa não carregou
     m.cart.db.commit()
@@ -134,7 +138,7 @@ def test_sai_do_indice_vende_e_converte_cambio(tmp_path, monkeypatch, motor_fals
 def test_modo_fixo_usa_lista(tmp_path, monkeypatch, motor_falso):
     m = engine.Motor(_cfg(tmp_path, modo="fixo"))
     monkeypatch.setattr(universo, "atual", lambda *a, **k: pytest.fail("não deveria consultar índices"))
-    monkeypatch.setattr(m.llm, "sentimento", lambda tk, h, t: (0.0, ""))
+    monkeypatch.setattr(m.noticias, "voto", lambda tk, pesos=None: (0.0, ""))
     m.ciclo(verbose=False)
     assert set(m.cart.posicoes()) == {"PETR4.SA"}
 
@@ -184,7 +188,7 @@ def test_trava_impede_ciclo_simultaneo(tmp_path):
 
 def test_ciclo_grava_diario_e_usa_pesos_aprendidos(tmp_path, monkeypatch, motor_falso):
     m = engine.Motor(_cfg(tmp_path, modo="fixo") | {"ativos": {"acoes": ["AAPL", "PETR4.SA"], "cripto": []}})
-    monkeypatch.setattr(m.llm, "sentimento", lambda tk, h, t: (0.5, ""))
+    monkeypatch.setattr(m.noticias, "voto", lambda tk, pesos=None: (0.5, ""))
     m.ciclo(verbose=False)
     votos = m.cart.db.execute("SELECT ticker, mestre FROM obs_votos").fetchall()
     assert ("AAPL", "m") in votos and ("AAPL", "_score") in votos and ("AAPL", "noticias_llm") in votos

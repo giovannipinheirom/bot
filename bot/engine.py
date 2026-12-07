@@ -12,6 +12,7 @@ from datetime import date
 from . import data, indicators, news, strategies, universo
 from .aprendizado import Aprendizado, mercado
 from .llm import LLM
+from .noticias import Noticias
 from .portfolio import Carteira
 
 AVISO_MOEDAS = """
@@ -35,6 +36,7 @@ class Motor:
         self.indices = list(u.get("indices", universo.INDICES))
         self.max_llm = int(u.get("max_llm", 15))
         self.apr = Aprendizado(self.cart.db, cfg)
+        self.noticias = Noticias(self.cart.db, cfg, self.llm)
         self.pesos_mkt = self.apr.pesos_atuais() if self.apr.ativo else {}
 
     def pesos_de(self, ticker: str | None) -> dict:
@@ -120,9 +122,23 @@ class Motor:
         # LLM: posições abertas + os melhores candidatos pelos mestres
         pre = sorted(analises, key=lambda k: -self.score(analises[k][1], k))
         com_llm = [k for k in pre if k in pos] + [k for k in pre if k not in pos][:self.max_llm]
+        if self.llm.ativo:
+            # gatilho: fato relevante novo ou notícia de feed geral sobre qualquer ativo do universo
+            try:
+                gat = self.noticias.gatilhos(compraveis, log) | self.noticias.pendentes()
+            except Exception as e:
+                log(f"[notícias] gatilhos indisponíveis ({e.__class__.__name__}: {e})")
+                gat = set()
+            com_llm += [k for k in pre if k in gat and k not in com_llm][:int(self.noticias.p["max_gatilhos"])]
+            try:  # busca (pelo nome) só do que é novo e o LLM lê cada notícia nova uma vez
+                self.noticias.coletar(com_llm, log)
+                self.noticias.analisar(com_llm, {k: analises[k][0] for k in com_llm}, log)
+            except Exception as e:
+                log(f"[notícias] falha na coleta/análise ({e.__class__.__name__}: {e})")
         for tk in com_llm:
             t, sinais = analises[tk]
-            sinais["noticias_llm"] = self.llm.sentimento(tk, news.manchetes(tk), t)
+            sinais["noticias_llm"] = self.noticias.voto(tk, self.pesos_de(tk)) if self.llm.ativo \
+                else (0.0, "LLM desligado")
             self.cart.registrar_sinais(tk, sinais)
         scores = {tk: self.score(s, tk) for tk, (_, s) in analises.items()}
         precos = {tk: t["preco_brl"] for tk, (t, _) in analises.items()}

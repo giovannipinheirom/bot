@@ -29,7 +29,7 @@ import pandas as pd
 from . import universo
 
 ARQ_PRIOR = Path("dados/aprendizado/prior.json")
-PADRAO = {"ativo": True, "horizonte_dias": 21, "ic_referencia": 0.05, "confianca_n0": 12,
+PADRAO = {"ativo": True, "horizonte_dias": 21, "ic_referencia": 0.05, "confianca_n0": 12, "confianca_n0_eventos": 30,
           "peso_hist_max": 36, "passo_max": 0.10, "peso_max_x": 3.0}
 
 
@@ -42,9 +42,11 @@ def mercado(ticker: str) -> str:
 
 
 def mestres_do(mercado_: str) -> set:
-    """Quem vota em cada mercado (+ o LLM)."""
+    """Quem vota em cada mercado (+ o LLM e o LLM por tipo de notícia)."""
     from . import strategies
-    return set(strategies.CRIPTO if mercado_ == "cripto" else strategies.ACOES) | {"noticias_llm"}
+    from .noticias import TIPOS
+    return set(strategies.CRIPTO if mercado_ == "cripto" else strategies.ACOES) | {"noticias_llm"} \
+        | {f"llm:{t}" for t in TIPOS}
 
 
 # ============================================================================ banco
@@ -141,6 +143,40 @@ def resumo(ic: pd.DataFrame, horizonte: int) -> dict:
     return out
 
 
+def acerto_noticias(noticias: pd.DataFrame, precos: pd.DataFrame, horizonte: int, min_n: int = 8) -> dict:
+    """Acerto do LLM por TIPO de notícia: cada notícia é um evento (voto = sentimento x confiança), conferido
+    contra o retorno do ativo menos o do mercado nos `horizonte` dias seguintes à publicação.
+    {mercado: {"llm:<tipo>": {ic, n, acerto, datas}}}."""
+    if noticias is None or noticias.empty or precos.empty:
+        return {}
+    p = precos.assign(data=pd.to_datetime(precos["data"])).pivot_table(
+        index="data", columns="ticker", values="preco", aggfunc="first").sort_index()
+    idx = p.index
+    linhas = []
+    for r in noticias.dropna(subset=["voto"]).itertuples():
+        if r.ticker not in p:
+            continue
+        d0 = pd.Timestamp(r.data).normalize()
+        i0, i1 = idx.searchsorted(d0), idx.searchsorted(d0 + pd.Timedelta(days=horizonte))
+        if i1 >= len(idx) or i0 >= len(idx) or idx[i1] > d0 + pd.Timedelta(days=horizonte + 7):
+            continue
+        a, b = p[r.ticker].iloc[i0], p[r.ticker].iloc[i1]
+        if pd.isna(a) or pd.isna(b):
+            continue
+        mk = mercado(r.ticker)
+        cols = [c for c in p.columns if mercado(c) == mk]
+        rm = (p[cols].iloc[i1] / p[cols].iloc[i0] - 1).mean()
+        linhas.append((mk, f"llm:{r.tipo or 'outro'}", float(r.voto), b / a - 1 - (rm if pd.notna(rm) else 0)))
+    out = {}
+    for (mk, m), g in pd.DataFrame(linhas, columns=["mk", "m", "voto", "exc"]).groupby(["mk", "m"]):
+        nz = g[g["voto"] != 0]
+        ic = _spearman(g["voto"].to_numpy(), g["exc"].to_numpy()) if len(g) >= min_n else np.nan
+        out.setdefault(mk, {})[m] = {
+            "ic": None if np.isnan(ic) else ic, "n": len(g), "datas": len(g),
+            "acerto": float((np.sign(nz["voto"]) == np.sign(nz["exc"])).mean()) if len(nz) else None}
+    return out
+
+
 # ============================================================================ pesos
 def calcular_pesos(base: dict, prior: dict, vivo: dict, anterior: dict, p: dict) -> dict:
     """{(mercado, mestre): dict(peso, ...)}. base: pesos do config; prior/vivo: saída de resumo();
@@ -156,7 +192,8 @@ def calcular_pesos(base: dict, prior: dict, vivo: dict, anterior: dict, p: dict)
         nv = float(v.get("n") or 0) if v.get("ic") is not None else 0.0
         if nh + nv > 0:
             ic = (nh * h.get("ic", 0) + nv * v.get("ic", 0)) / (nh + nv)
-            confianca = (nh + nv) / (nh + nv + p["confianca_n0"])
+            n0 = p["confianca_n0_eventos"] if m.startswith("llm:") else p["confianca_n0"]
+            confianca = (nh + nv) / (nh + nv + n0)
             alvo = b * float(np.clip(1 + ic * confianca / p["ic_referencia"], 0, p["peso_max_x"]))
         else:
             alvo = b
@@ -289,6 +326,18 @@ class Aprendizado:
         votos = pd.read_sql_query("SELECT data, ticker, mestre, voto FROM obs_votos", self.db)
         precos = pd.read_sql_query("SELECT data, ticker, preco FROM obs_precos", self.db)
         vivo = resumo(ic_por_data(votos, retornos_futuros(precos, h)), h)
+        try:  # acerto do LLM por tipo de notícia
+            from .noticias import criar_tabelas as _ct
+            _ct(self.db)
+            nt = pd.read_sql_query("SELECT ticker, tipo, publicado, visto_em, sentimento * confianca AS voto "
+                                   "FROM noticias WHERE relevante=1 AND analisado_em IS NOT NULL", self.db)
+            if not nt.empty:
+                nt["data"] = pd.to_datetime(nt["publicado"], errors="coerce").fillna(pd.to_datetime(nt["visto_em"]))
+                for mk, ms in acerto_noticias(nt, precos, h).items():
+                    vivo.setdefault(mk, {}).update(ms)
+        except Exception as e:
+            if log:
+                log(f"[aprendizado] acerto por tipo de notícia indisponível ({e.__class__.__name__})")
         ant_d = self.db.execute("SELECT MAX(data) FROM pesos_aprendidos WHERE data < ?", (hoje,)).fetchone()[0]
         anterior = {(mk, m): w for mk, m, w in self.db.execute(
             "SELECT mercado, mestre, peso FROM pesos_aprendidos WHERE data=?", (ant_d,))} if ant_d else {}

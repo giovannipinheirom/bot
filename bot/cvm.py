@@ -48,7 +48,7 @@ def _zip_ok(arq: Path) -> bool:
         return False
 
 
-def _baixar(tipo: str, ano: int) -> Path | None:
+def _baixar(tipo: str, ano: int, max_idade_s: float = 7 * 86400) -> Path | None:
     """Baixa o zip da CVM. Só guarda arquivo íntegro (página de erro/proxy ou download cortado não
     viram cache); um cache corrompido é apagado e baixado de novo. Sem arquivo válido: None."""
     PASTA.mkdir(parents=True, exist_ok=True)
@@ -57,9 +57,9 @@ def _baixar(tipo: str, ano: int) -> Path | None:
     if arq.exists() and not _zip_ok(arq):
         print(f"[cvm] {nome} guardado está corrompido: apagando e baixando de novo")
         arq.unlink()
-    # ano corrente e anterior podem receber novas entregas: rebaixa se tiver mais de 7 dias
+    # ano corrente e anterior podem receber novas entregas: rebaixa se tiver mais de `max_idade_s`
     velho = arq.exists() and ano >= date.today().year - 1 and \
-        (pd.Timestamp.now().timestamp() - arq.stat().st_mtime) > 7 * 86400
+        (pd.Timestamp.now().timestamp() - arq.stat().st_mtime) > max_idade_s
     if arq.exists() and not velho:
         return arq
     tmp = arq.with_suffix(".baixando")
