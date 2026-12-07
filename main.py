@@ -3,7 +3,7 @@ Uso:
   python main.py ciclo       # roda uma análise + decisões simuladas
   python main.py loop        # roda continuamente (deixe 3 meses)
   python main.py relatorio   # desempenho, operações e ranking dos mestres
-  python main.py backtest [acoes|cripto|tudo|b3] [--sintetico]
+  python main.py backtest [acoes|cripto|tudo|b3] [--sintetico] [--sem-ir] [--capital 100000]
   python main.py cvm [--atualizar]          # baixa/processa balanços da CVM
   python main.py fundamentos PETR4.SA       # confere os múltiplos históricos de um ticker
 """
@@ -77,21 +77,38 @@ def backtest(cfg, args):
             print("Fundamentos CVM carregados: estratégias graham, buffett, barsi, lynch, greenblatt incluídas.")
         except Exception as e:
             print(f"[cvm] fundamentos indisponíveis ({e}); rodando só estratégias de preço.")
+    from bot.impostos import Regras, categoria
+    regras = Regras.de_config(cfg.get("impostos"), ativo="--sem-ir" not in args)
+    capital = float(args[args.index("--capital") + 1]) if "--capital" in args else float(bt.get("capital", 10_000))
+    dy = None
+    com_ir_div = [t for t in px.columns if regras.aliq_dividendos(categoria(t)) > 0]
+    if com_ir_div and "--sintetico" not in args:
+        dy = precos.dividend_yield(com_ir_div, bt["inicio"])
+    ir = {"regras": regras, "capital": capital, "dy": dy}
+    print(f"IR: {'LIGADO' if regras.ativo else 'desligado'}  |  capital inicial R$ {capital:,.0f}")
     print(f"{px.shape[1]} ativos, {px.index[0].date()} a {px.index[-1].date()}. Simulando...")
-    tabela, curvas, wf = rodar(px, cdi, bt, refs, ctx=ctx)
+    tabela, curvas, wf = rodar(px, cdi, bt, refs, ctx=ctx, ir=ir)
 
     fmt = tabela.copy()
-    for c in ["retorno_anual", "cdi_anual", "volatilidade", "queda_max", "retorno_total"]:
+    for c in ["retorno_anual", "cdi_anual", "volatilidade", "queda_max", "retorno_total", "ir_no_resgate"]:
         fmt[c] = fmt[c].map(lambda x: f"{x:+.1%}")
     fmt["sharpe"] = fmt["sharpe"].map(lambda x: f"{x:.2f}")
     fmt = fmt.loc[tabela.sort_values("sharpe", ascending=False).index]
     with pd.option_context("display.width", 200, "display.max_colwidth", 60):
-        print("\nResultados FORA DA AMOSTRA (walk-forward), em R$, líquidos de custos:\n")
-        print(fmt[["retorno_anual", "volatilidade", "sharpe", "queda_max", "retorno_total"]].to_string())
-    print(f"\nCDI no período: {tabela['cdi_anual'].iloc[0]:+.1%} a.a.  |  Sharpe = retorno acima do CDI por unidade de risco")
+        liq = "custos e IR (resgatando tudo no último dia)" if regras.ativo else "custos (SEM imposto de renda)"
+        print(f"\nResultados FORA DA AMOSTRA (walk-forward), em R$, líquidos de {liq}:\n")
+        cols = ["retorno_anual", "volatilidade", "sharpe", "queda_max", "retorno_total"]
+        print(fmt[cols + (["ir_no_resgate"] if regras.ativo else [])].to_string())
+    cdi_txt = f"CDI bruto no período: {tabela['cdi_anual'].iloc[0]:+.1%} a.a."
+    if regras.ativo:
+        cdi_txt += f" (líquido: {tabela.loc['[ref] CDI', 'retorno_anual']:+.1%})"
+    print(f"\n{cdi_txt}  |  Sharpe = retorno acima do CDI líquido por unidade de risco")
+    if regras.ativo:
+        print("'ir_no_resgate' = parte do patrimônio final que iria para o IR ao vender tudo (já descontada do retorno).")
     print("'(retrospecto)' = parâmetro escolhido olhando o futuro. Diferença grande para o walk-forward = sinal de overfitting.\n")
     for nome, info in wf.items():
-        print(f"{nome}: ~{info['ops_ano']:.0f} operações/ano, giro {info['giro_ano']:.1f}x/ano")
+        ir_txt = f", IR pago ~{info['ir_ano']:.2%} do patrimônio/ano" if regras.ativo else ""
+        print(f"{nome}: ~{info['ops_ano']:.0f} operações/ano, giro {info['giro_ano']:.1f}x/ano{ir_txt}")
         for ini, fim, p, s in info["escolhas"]:
             print(f"    {ini} → {fim}: {p}  (Sharpe no treino {s:.2f})")
 

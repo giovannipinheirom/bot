@@ -142,3 +142,27 @@ def brutos(tickers: list[str], inicio: str) -> pd.DataFrame:
         if s is not None and len(s):
             cols[t] = s
     return pd.DataFrame(cols).sort_index().ffill()
+
+
+# ---------------------------------------------------------------- dividendos (para o IR)
+def _dy_yahoo(ticker: str, inicio: str) -> pd.Series:
+    """Dividend yield de cada data-com: dividendo ÷ fechamento anterior (mesma base de ajuste)."""
+    import yfinance as yf
+    df = yf.download(ticker, start=inicio, interval="1d", progress=False, auto_adjust=False, actions=True)
+    if df is None or df.empty:
+        return pd.Series(dtype=float)
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df.index = pd.to_datetime(df.index).tz_localize(None)
+    if "Dividends" not in df:
+        return pd.Series(0.0, index=df.index)
+    return (df["Dividends"] / df["Close"].shift()).fillna(0.0)
+
+
+def dividend_yield(tickers: list[str], inicio: str) -> pd.DataFrame:
+    cols = {}
+    for t in tickers:
+        s = _cache(f"{t}_dy", lambda t=t: _dy_yahoo(t, inicio))
+        if s is not None and len(s):
+            cols[t] = s
+    return pd.DataFrame(cols).fillna(0.0)

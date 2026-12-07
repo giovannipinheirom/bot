@@ -35,6 +35,20 @@ python main.py backtest tudo --sintetico   # preços falsos, só para testar o c
 
 **Como ler:** uma estratégia só presta se tiver Sharpe e queda máxima melhores que `igual` e que as referências (Ibovespa, S&P, BTC parado), e se o retorno ficar bem acima do CDI.
 
+## Imposto de renda no backtest
+Ligado por padrão (`bot/impostos.py`, regras em `config.yaml -> impostos`), como pessoa física:
+- **Ações B3:** 15% do lucro líquido do mês; isento se vender até R$ 20 mil no mês; prejuízo compensa lucros futuros.
+- **Cripto (exchange brasileira):** isento até R$ 35 mil de vendas no mês; acima, 15% a 22,5% por faixa; prejuízo não compensa.
+- **Exterior (Lei 14.754):** 15% sobre o lucro do ano; dividendos americanos com 30% retido.
+- **Caixa (CDI):** 15% sobre o rendimento. O CDI de referência também é mostrado líquido.
+- **Resgate final:** o IR que ainda falta pagar é descontado como se tudo fosse vendido no último dia (coluna `ir_no_resgate`). Assim comprar e segurar (que adia o imposto) e girar a carteira (que paga no caminho) ficam comparáveis.
+- **O capital importa:** `--capital 1000000` muda o resultado, porque as isenções deixam de valer.
+
+```bash
+python main.py backtest cripto --sem-ir             # compara sem imposto
+python main.py backtest b3 --capital 100000
+```
+
 ## Fundamentos da CVM (point-in-time)
 ```bash
 python main.py cvm                  # baixa e processa balanços anuais (DFP) e trimestrais (ITR) desde 2010 — demora na 1ª vez
@@ -51,7 +65,7 @@ python main.py backtest b3          # backtest com ~36 ações da B3, incluindo 
 
 ## Limitações conhecidas
 - No modo ao vivo (`ciclo`/`loop`), ativos em BRL e USD ainda somam sem conversão de câmbio (o backtest já converte).
-- O backtest ainda não desconta imposto de renda.
+- IR simplificado: imposto do mês pago no 1º dia do mês seguinte; JCP tratado como dividendo isento (na prática tem 15% retido na fonte); trocas de parâmetro no walk-forward não geram imposto; o S&P de referência é só preço (sem dividendos).
 - Units (ex.: TAEE11, KLBN11) ficam de fora: o nº de ações da CVM não bate com a cotação da unit.
 - A lista atual de ativos tem viés de sobrevivência: são empresas que deram certo até hoje.
 - Fundamentos vêm do Yahoo e às vezes faltam; o mestre então fica neutro.

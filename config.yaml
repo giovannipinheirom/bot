@@ -38,6 +38,7 @@ banco: simulacao.db
 
 backtest:
   inicio: "2015-01-01"
+  capital: 10000               # R$ iniciais: importa para as isenções do IR (R$ 20 mil/mês ações, 35 mil cripto)
   rebalanceamento: semanal     # diario | semanal | mensal
   treino_anos: 3               # janela usada para escolher parâmetros no walk-forward
   custos:                      # por lado, em fração (corretagem + slippage/spread)
@@ -63,3 +64,18 @@ cvm:
     ITUB4: "60.872.504/0001-23"
     BBAS3: "00.000.000/0001-91"
     WEGE3: "84.429.695/0001-11"
+
+# Imposto de renda de pessoa física no backtest (bot/impostos.py). Regras podem mudar: confira.
+impostos:
+  ativo: true                  # desligue com: python main.py backtest ... --sem-ir
+  acoes_br: 0.15               # swing trade, sobre o lucro líquido do mês
+  isencao_acoes_br: 20000      # vendas de ações no mês até esse valor: lucro isento
+  etf: 0.15                    # ETFs da B3: sem isenção
+  cripto_regime: nacional      # nacional (exchange brasileira) | exterior (Lei 14.754, anual)
+  isencao_cripto: 35000        # vendas de cripto no mês até esse valor: isento
+  cripto_compensa_prejuizo: false
+  cripto_faixas: [[5000000, 0.15], [10000000, 0.175], [30000000, 0.20], [inf, 0.225]]
+  exterior: 0.15               # ações no exterior: anual, com compensação de prejuízo
+  dividendos_br: 0.0
+  dividendos_exterior: 0.30    # retido nos EUA (sem tratado com o Brasil)
+  renda_fixa: 0.15             # sobre o rendimento do caixa (CDI)
