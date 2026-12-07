@@ -162,3 +162,21 @@ def test_valor_total_usa_ultimo_preco_conhecido(tmp_path):
     c.registrar_precos({"AAPL": 120.0})
     assert c.valor_total({}) == pytest.approx(9000 + 1200)    # sem preço agora: usa o último (120), não o médio
     assert c.valor_total({"AAPL": 90.0}) == pytest.approx(9000 + 900)
+
+
+def test_trava_impede_ciclo_simultaneo(tmp_path):
+    import os
+    import time
+    from bot.trava import Ocupado, ocupada, trava
+    arq = tmp_path / "c.lock"
+    with trava(arq):
+        assert ocupada(arq)
+        with pytest.raises(Ocupado):
+            with trava(arq):
+                pass
+    assert not arq.exists()
+    arq.write_text("123")                                     # processo morreu sem limpar
+    velho = time.time() - 3 * 3600
+    os.utime(arq, (velho, velho))
+    with trava(arq):                                          # trava velha é descartada
+        pass

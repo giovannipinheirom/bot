@@ -4,8 +4,30 @@ gatherUsageStats = false
 [server]
 headless = true
 
-[theme]
-base = "light"
-
 [client]
 toolbarMode = "viewer"
+
+[theme]
+base = "dark"
+primaryColor = "#f5a623"
+backgroundColor = "#0a0c0f"
+secondaryBackgroundColor = "#12161b"
+textColor = "#c8ccd2"
+font = "'JetBrains Mono', 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace"
+codeFont = "'JetBrains Mono', 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace"
+baseFontSize = 13
+baseRadius = "none"
+buttonRadius = "none"
+borderColor = "#262b33"
+dataframeBorderColor = "#262b33"
+dataframeHeaderBackgroundColor = "#151a20"
+dataframeHeaderTextColor = "#f5a623"
+showWidgetBorder = true
+showSidebarBorder = true
+greenColor = "#2ecc71"
+redColor = "#ff4d4d"
+codeBackgroundColor = "#07090b"
+chartCategoricalColors = ["#f5a623", "#4fc3f7", "#9ccc65", "#ef5350", "#ba68c8", "#ffd54f", "#4db6ac", "#90a4ae"]
+
+[theme.sidebar]
+backgroundColor = "#0d1014"

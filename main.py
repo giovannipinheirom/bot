@@ -465,18 +465,33 @@ def main():
         return fundamentos_cmd(cfg, sys.argv[2:])
     if cmd == "backtest":
         return backtest(cfg, sys.argv[2:])
+    from datetime import datetime
+    from bot.trava import Ocupado, trava
     motor = Motor(cfg)
-    if cmd == "loop":
-        while True:
-            try:
+
+    def um_ciclo():
+        print(f"\n=== ciclo {datetime.now():%d/%m/%Y %H:%M:%S} ===", flush=True)
+        try:
+            with trava():
                 capturar_carteira_oficial()
                 motor.ciclo()
+        except Ocupado as e:
+            print(f"[trava] {e}; ciclo pulado")
+            return False
+        return True
+
+    if cmd == "loop":
+        print(f"loop iniciado: 1 ciclo a cada {cfg['intervalo_minutos']} min (Ctrl+C para parar)", flush=True)
+        while True:
+            try:
+                um_ciclo()
             except Exception as e:
+                import traceback
                 print("erro no ciclo:", e)
+                traceback.print_exc()
             time.sleep(cfg["intervalo_minutos"] * 60)
-    else:
-        capturar_carteira_oficial()
-        motor.ciclo()
+    elif not um_ciclo():
+        sys.exit(2)
 
 
 if __name__ == "__main__":

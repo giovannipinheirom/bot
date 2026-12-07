@@ -22,13 +22,18 @@ python main.py relatorio   # desempenho e ranking dos mestres
 python main.py universo    # membros atuais de cada índice usados no ao vivo
 ```
 
-## Painel (interface no navegador)
-No Windows: **dois cliques em `iniciar_painel.bat`** (instala o que faltar e abre http://localhost:8501).
-Em qualquer sistema: `python -m streamlit run painel.py`.
-- **Carteira:** patrimônio, caixa, queda máxima, gráfico e posições abertas com resultado de cada uma.
-- **Operações**, **Sinais** (voto de cada mestre e o resumo do LLM), **Universo** (membros dos índices) e
-  **Backtest** (tabela e curvas de `resultados/`).
-- Botões: rodar 1 ciclo, ligar/desligar o loop (abre numa janela à parte) e rodar backtests.
+## Terminal de operação (painel local)
+Windows: **dois cliques em `iniciar_painel.bat`** (confere as dependências e abre http://localhost:8501).
+Outros sistemas: `python -m streamlit run painel.py`.
+- Barra de status (loop, último ciclo, universo, LLM, banco) e indicadores: patrimônio, resultado, caixa,
+  exposição, queda máxima. Atualiza sozinha a cada 15 s.
+- `[1] CARTEIRA` posições com P/L, peso, stop e distância até o stop; patrimônio e curva de queda.
+  `[2] ORDENS` com filtros. `[3] SINAIS` voto de cada mestre, sinal e calibração dos pesos.
+  `[4] UNIVERSO`. `[5] BACKTEST` métricas e curvas (log). `[6] LOG` saída do loop, ao vivo.
+- O painel só **lê** o banco. Ciclo, loop e backtest rodam como processos `main.py` separados; o loop
+  roda em segundo plano (continua com o navegador fechado) e grava em `dados/loop.log`.
+- Trava `dados/ciclo.lock`: nunca há dois ciclos ao mesmo tempo na mesma carteira (o botão de ciclo
+  fica bloqueado com o loop ligado; trava de processo que morreu expira em 2 h).
 
 ## Modo ao vivo pelos índices
 Com `universo.modo: indices` no `config.yaml`, o `ciclo`/`loop` não usa mais a lista escolhida a dedo:
