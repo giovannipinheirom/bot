@@ -153,6 +153,7 @@ class Motor:
                 print(f"{tk:10s} R$ {p:>10.2f} score={sc:+.2f}  {motivo[:90]}")
 
         total = self.cart.valor_total(precos)
+        self.cart.registrar_precos(precos, scores)
         self.cart.registrar_patrimonio(total)
         if verbose:
             n_idx = ", ".join(f"{k} {len(v)}" for k, v in mapa.items())

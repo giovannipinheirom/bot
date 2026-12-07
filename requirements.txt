@@ -6,3 +6,4 @@ requests>=2.31
 pyyaml>=6.0
 matplotlib>=3.7
 lxml>=4.9
+streamlit>=1.48

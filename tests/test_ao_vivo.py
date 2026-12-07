@@ -154,3 +154,11 @@ def test_banco_antigo_com_moedas_misturadas(tmp_path):
     novo = Carteira(str(tmp_path / "novo.db"), 10000, 0.001)
     novo.comprar("AAPL", 1000, 1000.0, 0.5, "")
     assert not Carteira(str(tmp_path / "novo.db"), 10000, 0.001).misturou_moedas()
+
+
+def test_valor_total_usa_ultimo_preco_conhecido(tmp_path):
+    c = Carteira(str(tmp_path / "c.db"), 10000, 0.0)
+    c.comprar("AAPL", 1000, 100.0, 0.5, "")                  # 10 ações a R$ 100
+    c.registrar_precos({"AAPL": 120.0})
+    assert c.valor_total({}) == pytest.approx(9000 + 1200)    # sem preço agora: usa o último (120), não o médio
+    assert c.valor_total({"AAPL": 90.0}) == pytest.approx(9000 + 900)

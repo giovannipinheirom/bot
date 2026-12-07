@@ -13,6 +13,7 @@ class Carteira:
         CREATE TABLE IF NOT EXISTS operacoes(ts TEXT, ticker TEXT, lado TEXT, qtd REAL, preco REAL, score REAL, motivo TEXT);
         CREATE TABLE IF NOT EXISTS patrimonio(ts TEXT, valor REAL);
         CREATE TABLE IF NOT EXISTS sinais(ts TEXT, ticker TEXT, mestre TEXT, score REAL, motivo TEXT);
+        CREATE TABLE IF NOT EXISTS ultimos_precos(ticker TEXT PRIMARY KEY, preco REAL, score REAL, ts TEXT);
         """)
         self.db.execute("INSERT OR IGNORE INTO estado VALUES('caixa', ?)", (capital,))
         self.db.execute("INSERT OR IGNORE INTO estado VALUES('capital_inicial', ?)", (capital,))
@@ -71,7 +72,16 @@ class Carteira:
         self.db.commit()
 
     def valor_total(self, precos: dict) -> float:
-        return self.caixa + sum(q * precos.get(t, p) for t, (q, p) in self.posicoes().items())
+        """Sem preço agora (internet caiu, papel sem negociação): último preço conhecido; senão o preço médio."""
+        ultimos = dict(self.db.execute("SELECT ticker, preco FROM ultimos_precos"))
+        return self.caixa + sum(q * precos.get(t, ultimos.get(t, p)) for t, (q, p) in self.posicoes().items())
+
+    def registrar_precos(self, precos: dict, scores: dict | None = None):
+        """Último preço (R$) e score de cada ativo analisado: o painel usa para avaliar as posições."""
+        ts = datetime.now().isoformat(timespec="seconds")
+        self.db.executemany("INSERT OR REPLACE INTO ultimos_precos VALUES(?,?,?,?)",
+                            [(t, p, (scores or {}).get(t), ts) for t, p in precos.items()])
+        self.db.commit()
 
     def registrar_patrimonio(self, valor):
         self.db.execute("INSERT INTO patrimonio VALUES(?,?)", (datetime.now().isoformat(timespec="seconds"), valor))

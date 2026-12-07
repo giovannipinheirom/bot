@@ -22,6 +22,14 @@ python main.py relatorio   # desempenho e ranking dos mestres
 python main.py universo    # membros atuais de cada índice usados no ao vivo
 ```
 
+## Painel (interface no navegador)
+No Windows: **dois cliques em `iniciar_painel.bat`** (instala o que faltar e abre http://localhost:8501).
+Em qualquer sistema: `python -m streamlit run painel.py`.
+- **Carteira:** patrimônio, caixa, queda máxima, gráfico e posições abertas com resultado de cada uma.
+- **Operações**, **Sinais** (voto de cada mestre e o resumo do LLM), **Universo** (membros dos índices) e
+  **Backtest** (tabela e curvas de `resultados/`).
+- Botões: rodar 1 ciclo, ligar/desligar o loop (abre numa janela à parte) e rodar backtests.
+
 ## Modo ao vivo pelos índices
 Com `universo.modo: indices` no `config.yaml`, o `ciclo`/`loop` não usa mais a lista escolhida a dedo:
 analisa os membros **atuais** dos índices, pela mesma regra do backtest:
