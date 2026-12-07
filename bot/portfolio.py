@@ -1,6 +1,10 @@
-"""Carteira simulada (paper trading) persistida em SQLite."""
+"""Carteira simulada (paper trading) persistida em SQLite.
+
+Caixa rende CDI (como no backtest e na vida real: dinheiro parado fica na renda fixa). Ao lado, uma carteira
+"sombra" 100% CDI mostra se o bot está ganhando da renda fixa ou só correndo risco à toa.
+"""
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
 
 
 class Carteira:
@@ -14,6 +18,7 @@ class Carteira:
         CREATE TABLE IF NOT EXISTS patrimonio(ts TEXT, valor REAL);
         CREATE TABLE IF NOT EXISTS sinais(ts TEXT, ticker TEXT, mestre TEXT, score REAL, motivo TEXT);
         CREATE TABLE IF NOT EXISTS ultimos_precos(ticker TEXT PRIMARY KEY, preco REAL, score REAL, ts TEXT);
+        CREATE TABLE IF NOT EXISTS ref_cdi(ts TEXT, valor REAL);
         """)
         self.db.execute("INSERT OR IGNORE INTO estado VALUES('caixa', ?)", (capital,))
         self.db.execute("INSERT OR IGNORE INTO estado VALUES('capital_inicial', ?)", (capital,))
@@ -83,6 +88,49 @@ class Carteira:
                             [(t, p, (scores or {}).get(t), ts) for t, p in precos.items()])
         self.db.commit()
 
+    def _est(self, chave, padrao=None):
+        r = self.db.execute("SELECT valor FROM estado WHERE chave=?", (chave,)).fetchone()
+        return r[0] if r else padrao
+
+    def _set(self, chave, v):
+        self.db.execute("INSERT OR REPLACE INTO estado VALUES(?,?)", (chave, v))
+
+    def render_cdi(self, taxas, hoje: date | None = None) -> tuple[float, int]:
+        """Credita no caixa o CDI dos dias úteis desde a última vez (taxas: Series data -> fração do dia, ex.
+        0.0004). Só dias já encerrados (antes de hoje) e com taxa publicada; o que faltar entra depois.
+        Também corrige a carteira sombra 100% CDI. Devolve (R$ creditado, nº de dias)."""
+        hoje = hoje or date.today()
+        ate = self._est("cdi_ate")
+        if ate is None:  # 1ª vez (banco novo ou de versão antiga): conta a partir de hoje, sem retroativo
+            self._set("cdi_ate", float(hoje.toordinal() - 1))
+            self._set("cdi_indice", 1.0)
+            self.db.commit()
+            return 0.0, 0
+        dias = [(d.date() if hasattr(d, "date") else d, float(t)) for d, t in taxas.items()]
+        dias = sorted((d, t) for d, t in dias if ate < d.toordinal() < hoje.toordinal() and t == t)
+        if not dias:
+            return 0.0, 0
+        fator = 1.0
+        for _, t in dias:
+            fator *= 1 + t
+        ganho = self.caixa * (fator - 1)
+        self._set_caixa(self.caixa + ganho)
+        self._set("cdi_indice", self._est("cdi_indice", 1.0) * fator)
+        self._set("cdi_ate", float(dias[-1][0].toordinal()))
+        self._set("cdi_rendido", self._est("cdi_rendido", 0.0) + ganho)
+        self.db.commit()
+        return ganho, len(dias)
+
+    def ref_cdi(self) -> float | None:
+        """Quanto o patrimônio valeria se tivesse ficado todo no CDI desde que o bot passou a medir."""
+        base = self._est("cdi_base")
+        return None if base is None else base * self._est("cdi_indice", 1.0)
+
     def registrar_patrimonio(self, valor):
-        self.db.execute("INSERT INTO patrimonio VALUES(?,?)", (datetime.now().isoformat(timespec="seconds"), valor))
+        ts = datetime.now().isoformat(timespec="seconds")
+        self.db.execute("INSERT INTO patrimonio VALUES(?,?)", (ts, valor))
+        if self._est("cdi_ate") is not None:
+            if self._est("cdi_base") is None:  # a sombra CDI parte do patrimônio do 1º ciclo medido
+                self._set("cdi_base", valor / self._est("cdi_indice", 1.0))
+            self.db.execute("INSERT INTO ref_cdi VALUES(?,?)", (ts, self.ref_cdi()))
         self.db.commit()

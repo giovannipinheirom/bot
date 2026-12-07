@@ -90,6 +90,18 @@ class Motor:
         sinais["noticias_llm"] = self.llm.sentimento(ticker, news.manchetes(ticker), t)
         return t, sinais, self.score(sinais, ticker)
 
+    def render_caixa(self, log=print):
+        """Caixa parado rende CDI (taxa diária do Banco Central; sem internet, a taxa de reserva do config)."""
+        try:
+            from . import precos as px_bc
+            bt = self.cfg.get("backtest") or {}
+            taxas = px_bc.cdi_diario(str(bt.get("inicio", "2019-01-01")), float(bt.get("cdi_fallback_anual", 0.10)))
+            ganho, n = self.cart.render_cdi(taxas)
+            if n:
+                log(f"[caixa] rendeu R$ {ganho:,.2f} de CDI ({n} dia(s) útil(eis))")
+        except Exception as e:
+            log(f"[caixa] CDI indisponível ({e.__class__.__name__}: {e}): caixa sem rendimento neste ciclo")
+
     def ciclo(self, verbose=True):
         log = print if verbose else (lambda *a, **k: None)
         if self.apr.ativo:
@@ -97,6 +109,7 @@ class Motor:
                 self.pesos_mkt = self.apr.atualizar(log=log)
             except Exception as e:
                 log(f"[aprendizado] falhou ({e.__class__.__name__}: {e}); seguindo com os pesos anteriores")
+        self.render_caixa(log)
         compraveis, mapa = self.universo(log)
         pos = self.cart.posicoes()
         todos = list(dict.fromkeys(compraveis + list(pos)))
@@ -195,5 +208,7 @@ class Motor:
             n_idx = ", ".join(f"{k} {len(v)}" for k, v in mapa.items())
             print(f"\nAnalisados: {len(analises)} ativos" + (f" (índices: {n_idx})" if mapa else "")
                   + f" | LLM em {len(com_llm)}" + (f" | dólar R$ {fx:.4f}" if fx and fx != 1.0 else ""))
-            print(f"Caixa: R$ {self.cart.caixa:,.2f} | Patrimônio: R$ {total:,.2f}")
+            ref = self.cart.ref_cdi()
+            print(f"Caixa: R$ {self.cart.caixa:,.2f} | Patrimônio: R$ {total:,.2f}"
+                  + (f" | se estivesse todo no CDI: R$ {ref:,.2f} ({total / ref - 1:+.2%})" if ref else ""))
         return total

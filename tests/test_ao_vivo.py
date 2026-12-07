@@ -198,3 +198,23 @@ def test_ciclo_grava_diario_e_usa_pesos_aprendidos(tmp_path, monkeypatch, motor_
     sinais = {"m": (0.8, ""), "noticias_llm": (-0.2, "")}
     assert m.score(sinais, "AAPL") == pytest.approx(-0.2)
     assert m.score(sinais, "PETR4.SA") == pytest.approx((0.8 - 0.2) / 2)   # Ibovespa sem peso aprendido
+
+
+def test_caixa_rende_cdi_e_sombra_cdi(tmp_path):
+    from datetime import date
+    import pandas as pd
+    from bot.portfolio import Carteira
+    c = Carteira(str(tmp_path / "c.db"), 10_000, 0.0)
+    taxas = pd.Series(0.001, index=pd.bdate_range("2026-12-01", "2026-12-31"))
+    assert c.render_cdi(taxas, date(2026, 12, 7)) == (0.0, 0)     # 1ª vez: começa a contar, sem retroativo
+    c.registrar_patrimonio(10_000)
+    c.comprar("PETR4.SA", 5_000, 40.0, 0.5, "teste")               # metade investida, metade em caixa
+    ganho, n = c.render_cdi(taxas, date(2026, 12, 10))             # 07, 08 e 09/12 (10/12 ainda não fechou)
+    assert n == 3 and ganho == pytest.approx(5_000 * (1.001 ** 3 - 1))
+    assert c.render_cdi(taxas, date(2026, 12, 10)) == (0.0, 0)    # não credita duas vezes
+    assert c.ref_cdi() == pytest.approx(10_000 * 1.001 ** 3)       # sombra: tudo no CDI
+    sem = pd.Series(0.001, index=pd.bdate_range("2026-12-01", "2026-12-08"))   # BC ainda não publicou o dia 9
+    c2 = Carteira(str(tmp_path / "d.db"), 1_000, 0.0)
+    c2.render_cdi(sem, date(2026, 12, 7))
+    assert c2.render_cdi(sem, date(2026, 12, 10))[1] == 2          # 07 e 08
+    assert c2.render_cdi(taxas, date(2026, 12, 10))[1] == 1        # o 09 entra quando sair

@@ -264,6 +264,7 @@ def status():
         pat = consulta("SELECT ts, valor FROM patrimonio ORDER BY ts")
         caixa = consulta("SELECT valor FROM estado WHERE chave='caixa'")
         npos = consulta("SELECT COUNT(*) n FROM posicoes WHERE qtd > 0")
+        rc = consulta("SELECT valor FROM ref_cdi ORDER BY ts DESC LIMIT 1")
     except Exception as e:
         erro(f"banco {CFG['banco']}: {e}")
         return
@@ -280,7 +281,7 @@ def status():
     partes = ["<span><b>BOT</b> // SIMULAÇÃO (PAPEL)</span>", f"<span>{datetime.now():%d/%m/%Y %H:%M:%S}</span>",
               f"<span>LOOP {loop}</span>",
               f"<span>ÚLT. CICLO <b>{ult:%d/%m %H:%M}</b></span>" if ult is not None else "<span>ÚLT. CICLO <b>—</b></span>",
-              f"<span>UNIVERSO <b>{modo}</b></span>", f"<span>LLM <b>{html.escape(str(CFG['llm']['modelo']))}</b></span>",
+              f"<span>CICLOS <b>{len(pat)}</b> · <b>{dias}</b> DIAS</span>", f"<span>UNIVERSO <b>{modo}</b></span>", f"<span>LLM <b>{html.escape(str(CFG['llm']['modelo']))}</b></span>",
               f"<span>BANCO <b>{html.escape(str(CFG['banco']))}</b></span>"]
     st.markdown(f'<div class="barra">{"".join(partes)}</div>', unsafe_allow_html=True)
     res = v / ini - 1
@@ -288,7 +289,12 @@ def status():
          ("CAIXA", brl(cx), None), ("INVESTIDO", pct((v - cx) / v if v else 0, 1, False), None),
          ("QUEDA MÁX", pct(min(dd, 0)), min(dd, 0)),
          ("POSIÇÕES", str(int(npos["n"].iloc[0])) if not npos.empty else "0", None),
-         ("CICLOS / DIAS", f"{len(pat)} / {dias}", None)]
+         ]
+    if not rc.empty and rc["valor"].iloc[0]:
+        vs = v / float(rc["valor"].iloc[0]) - 1
+        k.append(("VS CDI", pct(vs), vs))
+    else:
+        k.append(("VS CDI", "—", None))
     cel = "".join(f'<div><small>{r}</small><span style="{cor(c) if c is not None else ""}">{x}</span></div>'
                   for r, x, c in k)
     st.markdown(f'<div class="kpis">{cel}</div>', unsafe_allow_html=True)
@@ -357,9 +363,24 @@ def aba_carteira():
         tooltip=[alt.Tooltip("ts:T", title="quando", format="%d/%m/%Y %H:%M"),
                  alt.Tooltip("valor:Q", title="R$", format=",.2f")])
     capital = alt.Chart(pd.DataFrame({"y": [ini]})).mark_rule(strokeDash=[4, 4], color=CINZA).encode(y="y:Q")
+    rc = consulta("SELECT ts, valor FROM ref_cdi ORDER BY ts")
+    if not rc.empty:
+        rc["ts"] = pd.to_datetime(rc["ts"])
+        capital = capital + alt.Chart(rc).mark_line(strokeWidth=1.2, strokeDash=[6, 3], color="#58a6ff").encode(
+            x="ts:T", y="valor:Q", tooltip=[alt.Tooltip("ts:T", title="quando", format="%d/%m/%Y %H:%M"),
+                                            alt.Tooltip("valor:Q", title="se fosse tudo CDI", format=",.2f")])
     dd = base.mark_area(color=VERMELHO, opacity=.45, line={"color": VERMELHO, "strokeWidth": 1}).encode(
         y=alt.Y("dd:Q", title="queda", axis=alt.Axis(format="%")))
     st.altair_chart((linha + capital).properties(height=250), width="stretch")
+    cdi = consulta("SELECT chave, valor FROM estado WHERE chave IN ('cdi_rendido', 'cdi_base')")
+    cdi = dict(zip(cdi["chave"], cdi["valor"])) if not cdi.empty else {}
+    if rc.empty:
+        nota("linha cinza: capital inicial · a comparação com o CDI começa no próximo ciclo")
+    else:
+        vs = pat["valor"].iloc[-1] / rc["valor"].iloc[-1] - 1
+        nota(f"laranja: bot · azul tracejada: o mesmo dinheiro 100% no CDI (desde {rc['ts'].iloc[0]:%d/%m/%Y}) · "
+             f"bot {'GANHANDO' if vs >= 0 else 'PERDENDO'} do CDI por {pct(abs(vs), 2, False)} · caixa parado já rendeu "
+             f"{brl(cdi.get('cdi_rendido', 0.0))} de CDI · valores brutos, sem imposto")
     st.altair_chart(dd.properties(height=90), width="stretch")
 
 

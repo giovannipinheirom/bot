@@ -34,6 +34,10 @@ Outros sistemas: `python -m streamlit run painel.py`.
   `[7] APRENDIZADO` acerto e pesos. `[8] NOTÍCIAS` o que o LLM leu, com tipo, sentimento e resumo.
 - O painel só **lê** o banco. Ciclo, loop e backtest rodam como processos `main.py` separados; o loop
   roda em segundo plano (continua com o navegador fechado) e grava em `dados/loop.log`.
+- **Caixa rende CDI** (taxa diária do Banco Central, creditada a cada ciclo pelos dias úteis já fechados) e o
+  painel compara o bot com o mesmo dinheiro 100% no CDI: indicador `VS CDI` e linha azul no gráfico de
+  patrimônio. Se o bot fica abaixo dela, está correndo risco à toa. Valores brutos, sem imposto. Bancos antigos
+  passam a medir a partir do 1º ciclo com esta versão (sem retroativo).
 - Trava `dados/ciclo.lock`: nunca há dois ciclos ao mesmo tempo na mesma carteira (o botão de ciclo
   fica bloqueado com o loop ligado; trava de processo que morreu expira em 2 h).
 
