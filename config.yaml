@@ -43,6 +43,17 @@ pesos:
   raoul_pal: 0.8
   noticias_llm: 1.0
 
+# Aprendizado contínuo: o bot confere as próprias previsões e ajusta os pesos acima sozinho
+# (os pesos acima viram o "peso base"; o painel mostra o peso aprendido de cada mestre por mercado)
+aprendizado:
+  ativo: true
+  horizonte_dias: 21      # em quantos dias uma previsão é conferida
+  ic_referencia: 0.05     # IC (acerto) que dobra o peso; IC -0.05 zera
+  confianca_n0: 12        # nº de períodos independentes para dar 50% de confiança à evidência
+  peso_hist_max: 36       # o histórico conta no máx. como 36 períodos: com o tempo o ao vivo manda
+  passo_max: 0.10         # o peso muda no máx. 10% por dia
+  peso_max_x: 3.0         # no máx. 3x o peso base
+
 intervalo_minutos: 60
 banco: simulacao.db
 

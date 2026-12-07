@@ -421,6 +421,74 @@ def fundamentos_cmd(cfg, args):
                   f"DY {fm('dividendYield', 1):>6}  lucro 12m {f['lucro'] / 1e9:7.2f} bi")
 
 
+def calibrar_cmd(cfg, args):
+    """Mede quanto cada mestre acertou no passado (IC) e guarda como ponto de partida do aprendizado."""
+    import numpy as np
+    import pandas as pd
+    from bot import aprendizado, cvm, precos
+    from bot.portfolio import Carteira
+    alvos = [a for a in args if a in ("ibov", "sp500", "cripto")] or ["ibov", "sp500", "cripto"]
+    sint = "--sintetico" in args
+    h = int(aprendizado.params(cfg)["horizonte_dias"])
+    inicio = cfg["backtest"]["inicio"]
+    for alvo in alvos:
+        print(f"\n=== calibrando {alvo.upper()} (votos refeitos em cada fim de mês, retorno em {h} dias) ===")
+        fund_fn = None
+        try:
+            if alvo == "ibov":
+                if sint:
+                    px, _ = precos.sintetico([f"B{k:02d}3.SA" for k in range(30)], inicio)
+                    px, comp = ibov_sintetico(px)
+                    fund, bruto = cvm_sintetico(px), px
+                else:
+                    px, bruto, comp, _ = carregar_ibov(cfg, inicio, verbose=False)
+                    fund = cvm.Fundamentos.carregar(cfg["cvm"].get("cnpj_manual"), False,
+                                                    cfg["cvm"].get("ano_inicio", 2010), cfg["cvm"].get("trimestral", True))
+
+                def fund_fn(t, d, fund=fund, bruto=bruto):
+                    pb = bruto[t].asof(d) if t in bruto.columns else np.nan
+                    f = fund.em(t, d)
+                    if f is None or pd.isna(pb) or (d - f["disponivel"]).days > 550:
+                        return {}
+                    return cvm.indicadores(f, pb)
+            elif alvo == "sp500":
+                if sint:
+                    px, _ = precos.sintetico([f"US{k:03d}" for k in range(40)], inicio)
+                    px, comp = sp500_sintetico(px)
+                else:  # sem balanços históricos dos EUA: só os mestres de preço são medidos
+                    px, _, comp = carregar_sp500(cfg, inicio, verbose=False)
+            else:
+                if sint:
+                    px, _ = precos.sintetico([f"C{k:03d}-USD" for k in range(25)], inicio)
+                    px, comp = sp500_sintetico(px)
+                else:
+                    px, comp = carregar_cripto(cfg, inicio, verbose=False)
+        except Exception as e:
+            print(f"[calibrar] {alvo}: dados indisponíveis ({e.__class__.__name__}: {e})")
+            continue
+        votos, rets = aprendizado.votos_historicos(px, comp, fund_fn, h)
+        res = aprendizado.resumo(aprendizado.ic_por_data(votos, rets), h).get(alvo, {})
+        if not res:
+            print("[calibrar] nenhuma observação suficiente")
+            continue
+        print(f"\n{'MESTRE':14s} {'IC':>7s} {'t':>6s} {'ACERTO':>7s} {'PERÍODOS':>9s}")
+        for m, r in sorted(res.items(), key=lambda x: -x[1]["ic"]):
+            t = f"{r['t']:+.1f}" if r.get("t") is not None else "—"
+            ac = f"{r['acerto']:.0%}" if r.get("acerto") is not None else "—"
+            print(f"{m:14s} {r['ic']:+7.3f} {t:>6s} {ac:>7s} {r['n']:>9d}")
+        print("IC > 0: os papéis que o mestre preferia renderam mais que os outros. |t| > 2: dificilmente é sorte.")
+        aprendizado.salvar_prior({alvo: res}, "sintético" if sint else f"histórico desde {inicio}")
+    try:  # recalcula os pesos já com o histórico novo
+        cart = Carteira(cfg["banco"], cfg["capital_inicial"], cfg["risco"]["taxa_corretagem"])
+        pesos = aprendizado.Aprendizado(cart.db, cfg).atualizar(forcar=True)
+        print("\nPesos em uso a partir de agora (base do config -> aprendido):")
+        base = cfg.get("pesos") or {}
+        for mk, ms in pesos.items():
+            print(f"  {mk:7s} " + "  ".join(f"{m}={base.get(m, 1.0):.1f}->{w:.2f}" for m, w in sorted(ms.items())))
+    except Exception as e:
+        print(f"[calibrar] pesos não recalculados ({e})")
+
+
 def universo_cmd(cfg, args):
     """Mostra os membros atuais de cada índice usados no modo ao vivo."""
     from bot import universo
@@ -460,6 +528,8 @@ def main():
         return cripto_cmd(cfg, sys.argv[2:])
     if cmd == "universo":
         return universo_cmd(cfg, sys.argv[2:])
+    if cmd == "calibrar":
+        return calibrar_cmd(cfg, sys.argv[2:])
     if cmd == "cvm":
         return cvm_cmd(cfg, sys.argv[2:])
     if cmd == "fundamentos":

@@ -7,7 +7,10 @@ Universo:
                 regra do backtest. Posição em papel que saiu do índice é vendida no ciclo seguinte.
 O LLM (lento) só analisa as posições abertas e os `max_llm` melhores candidatos pelos mestres.
 """
+from datetime import date
+
 from . import data, indicators, news, strategies, universo
+from .aprendizado import Aprendizado, mercado
 from .llm import LLM
 from .portfolio import Carteira
 
@@ -31,10 +34,19 @@ class Motor:
         self.modo = u.get("modo", "fixo")
         self.indices = list(u.get("indices", universo.INDICES))
         self.max_llm = int(u.get("max_llm", 15))
+        self.apr = Aprendizado(self.cart.db, cfg)
+        self.pesos_mkt = self.apr.pesos_atuais() if self.apr.ativo else {}
 
-    def score(self, sinais: dict) -> float:
-        num = sum(self.pesos.get(m, 1.0) * s for m, (s, _) in sinais.items() if s != 0)
-        den = sum(self.pesos.get(m, 1.0) for m, (s, _) in sinais.items() if s != 0)
+    def pesos_de(self, ticker: str | None) -> dict:
+        """Pesos aprendidos do mercado do ativo (aprendizado ligado); senão os do config."""
+        if ticker and self.pesos_mkt.get(mercado(ticker)):
+            return {**self.pesos, **self.pesos_mkt[mercado(ticker)]}
+        return self.pesos
+
+    def score(self, sinais: dict, ticker: str | None = None) -> float:
+        pesos = self.pesos_de(ticker)
+        num = sum(pesos.get(m, 1.0) * s for m, (s, _) in sinais.items() if s != 0)
+        den = sum(pesos.get(m, 1.0) for m, (s, _) in sinais.items() if s != 0)
         return num / den if den else 0.0
 
     # ------------------------------------------------------------------ universo
@@ -74,10 +86,15 @@ class Motor:
             return None
         t, sinais = self.preparar(ticker, df)
         sinais["noticias_llm"] = self.llm.sentimento(ticker, news.manchetes(ticker), t)
-        return t, sinais, self.score(sinais)
+        return t, sinais, self.score(sinais, ticker)
 
     def ciclo(self, verbose=True):
         log = print if verbose else (lambda *a, **k: None)
+        if self.apr.ativo:
+            try:  # 1x por dia: corrige previsões vencidas e recalcula os pesos
+                self.pesos_mkt = self.apr.atualizar(log=log)
+            except Exception as e:
+                log(f"[aprendizado] falhou ({e.__class__.__name__}: {e}); seguindo com os pesos anteriores")
         compraveis, mapa = self.universo(log)
         pos = self.cart.posicoes()
         todos = list(dict.fromkeys(compraveis + list(pos)))
@@ -101,13 +118,13 @@ class Motor:
             analises[tk] = (t, sinais)
 
         # LLM: posições abertas + os melhores candidatos pelos mestres
-        pre = sorted(analises, key=lambda k: -self.score(analises[k][1]))
+        pre = sorted(analises, key=lambda k: -self.score(analises[k][1], k))
         com_llm = [k for k in pre if k in pos] + [k for k in pre if k not in pos][:self.max_llm]
         for tk in com_llm:
             t, sinais = analises[tk]
             sinais["noticias_llm"] = self.llm.sentimento(tk, news.manchetes(tk), t)
             self.cart.registrar_sinais(tk, sinais)
-        scores = {tk: self.score(s) for tk, (_, s) in analises.items()}
+        scores = {tk: self.score(s, tk) for tk, (_, s) in analises.items()}
         precos = {tk: t["preco_brl"] for tk, (t, _) in analises.items()}
 
         # quem saiu do índice é vendido (no backtest a estratégia também deixa de enxergá-lo)
@@ -154,6 +171,9 @@ class Motor:
 
         total = self.cart.valor_total(precos)
         self.cart.registrar_precos(precos, scores)
+        # diário de previsões: voto de cada mestre/LLM e o score final ("_score" = o sistema todo)
+        votos = {tk: {**{m: v for m, (v, _) in s.items()}, "_score": scores[tk]} for tk, (_, s) in analises.items()}
+        self.apr.registrar_dia(str(date.today()), votos, precos)
         self.cart.registrar_patrimonio(total)
         if verbose:
             n_idx = ", ".join(f"{k} {len(v)}" for k, v in mapa.items())

@@ -180,3 +180,17 @@ def test_trava_impede_ciclo_simultaneo(tmp_path):
     os.utime(arq, (velho, velho))
     with trava(arq):                                          # trava velha é descartada
         pass
+
+
+def test_ciclo_grava_diario_e_usa_pesos_aprendidos(tmp_path, monkeypatch, motor_falso):
+    m = engine.Motor(_cfg(tmp_path, modo="fixo") | {"ativos": {"acoes": ["AAPL", "PETR4.SA"], "cripto": []}})
+    monkeypatch.setattr(m.llm, "sentimento", lambda tk, h, t: (0.5, ""))
+    m.ciclo(verbose=False)
+    votos = m.cart.db.execute("SELECT ticker, mestre FROM obs_votos").fetchall()
+    assert ("AAPL", "m") in votos and ("AAPL", "_score") in votos and ("AAPL", "noticias_llm") in votos
+    assert m.cart.db.execute("SELECT COUNT(*) FROM obs_precos").fetchone()[0] == 2
+    # peso aprendido zera o mestre "m" na bolsa americana: só o LLM decide lá
+    m.pesos_mkt = {"sp500": {"m": 0.0, "noticias_llm": 1.0}}
+    sinais = {"m": (0.8, ""), "noticias_llm": (-0.2, "")}
+    assert m.score(sinais, "AAPL") == pytest.approx(-0.2)
+    assert m.score(sinais, "PETR4.SA") == pytest.approx((0.8 - 0.2) / 2)   # Ibovespa sem peso aprendido

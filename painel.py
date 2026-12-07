@@ -15,6 +15,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import streamlit as st
 import yaml
@@ -85,9 +86,15 @@ def _map(styler, fn, subset):
 
 
 def estilo(df: pd.DataFrame, formatos: dict, colorir=()):
-    s = df.style.format(formatos, na_rep="—")
-    cols = [c for c in colorir if c in df]
-    return _map(s, cor, cols) if cols else s
+    """Formata como texto (vazio vira "—", que o st.dataframe não faz sozinho) e colore pelo valor original."""
+    disp = df.copy()
+    for c, f in formatos.items():
+        if c in disp:
+            disp[c] = [f(v) if v is not None and not (isinstance(v, float) and np.isnan(v)) else "—" for v in df[c]]
+    s = disp.style.set_properties(subset=[c for c in formatos if c in disp], **{"text-align": "right"})
+    for c in [c for c in colorir if c in df]:
+        s = s.apply(lambda col, orig=df[c]: [cor(v) for v in orig], subset=[c])
+    return s
 
 
 def nota(txt: str):
@@ -233,6 +240,12 @@ with st.sidebar:
             st.rerun()
     nota("roda em segundo plano e continua mesmo fechando o navegador; a saída fica na aba LOG")
 
+    secao("APRENDIZADO")
+    if st.button("CALIBRAR COM HISTÓRICO", width="stretch", disabled=ciclo_rodando,
+                 help="Refaz os votos dos mestres nos últimos anos e mede quem acertou: ponto de partida dos pesos."):
+        acao = ["calibrar"]
+    nota("mede o acerto de cada mestre desde o início do backtest (Ibovespa, S&P 500 e cripto)")
+
     secao("BACKTEST")
     uni = st.selectbox("universo", ["ibov", "sp500", "cripto_hist", "tudo"], label_visibility="collapsed",
                        format_func={"ibov": "IBOVESPA HISTÓRICO", "sp500": "S&P 500 HISTÓRICO",
@@ -286,7 +299,8 @@ if acao:
     secao("SAÍDA DO COMANDO")
     executar(acao)
 
-abas = st.tabs(["[1] CARTEIRA", "[2] ORDENS", "[3] SINAIS", "[4] UNIVERSO", "[5] BACKTEST", "[6] LOG"])
+abas = st.tabs(["[1] CARTEIRA", "[2] ORDENS", "[3] SINAIS", "[4] UNIVERSO", "[5] BACKTEST", "[6] LOG",
+               "[7] APRENDIZADO"])
 
 
 def protegido(fn):
@@ -488,6 +502,107 @@ def aba_log():
     st.code("".join(linhas) or "(vazio)", language=None, height=560)
 
 
-for aba, fn in zip(abas, [aba_carteira, aba_ordens, aba_sinais, aba_universo, aba_backtest, aba_log]):
+# ============================================================================ [7] aprendizado
+def aba_aprendizado():
+    import altair as alt
+    ap = CFG.get("aprendizado") or {}
+    h = int(ap.get("horizonte_dias", 21))
+    if not ap.get("ativo", True):
+        nota("APRENDIZADO DESLIGADO (aprendizado.ativo no config.yaml): os pesos fixos do config estão em uso")
+    pa = consulta("SELECT * FROM pesos_aprendidos")
+    obs = consulta("SELECT COUNT(DISTINCT data) AS dias, COUNT(DISTINCT ticker) AS ativos, MIN(data) AS desde "
+                   "FROM obs_precos")
+    dias = int(obs["dias"].iloc[0]) if not obs.empty and obs["dias"].iloc[0] else 0
+    nota(f"DIÁRIO: {dias} dia(s) de previsões gravadas"
+         + (f" desde {obs['desde'].iloc[0]} ({int(obs['ativos'].iloc[0])} ativos)" if dias else "")
+         + f" · cada previsão é corrigida {h} dias depois · pesos recalculados 1x por dia")
+    if pa.empty:
+        nota("ainda sem pesos aprendidos: rode um ciclo (e, de preferência, CALIBRAR COM HISTÓRICO)")
+        return
+    ult = pa["data"].max()
+    atual = pa[pa["data"] == ult]
+    sist = atual[atual["mestre"] == "_score"]
+    nomes = {"ibov": "IBOVESPA", "sp500": "S&P 500", "cripto": "CRIPTO"}
+    secao("O SISTEMA ESTÁ ACERTANDO? (score final x retorno nos dias seguintes)")
+    if sist.empty:
+        nota(f"ainda não há previsões vencidas: a primeira correção sai {h} dias depois do 1º ciclo")
+    else:
+        t = sist[["mercado", "ic_vivo", "acerto_vivo", "n_vivo"]].copy()
+        t[["ic_vivo", "acerto_vivo", "n_vivo"]] = t[["ic_vivo", "acerto_vivo", "n_vivo"]].apply(pd.to_numeric,
+                                                                                             errors="coerce")
+        t["mercado"] = t["mercado"].map(nomes)
+        t.columns = ["MERCADO", "IC", "ACERTO", "PERÍODOS"]
+        st.dataframe(estilo(t, {"IC": lambda x: num(x, 3, True), "ACERTO": lambda x: pct(x, 0, False),
+                                "PERÍODOS": lambda x: num(x, 0)}, ["IC"]), hide_index=True, width="stretch")
+        nota("IC > 0: o que o bot preferia rendeu mais que o resto. Com poucos períodos (< 12), ainda é cedo.")
+
+    secao(f"PESOS POR MESTRE — {ult}")
+    mk = st.radio("mercado", [m for m in ["ibov", "sp500", "cripto"] if m in set(atual["mercado"])],
+                  horizontal=True, label_visibility="collapsed", format_func=nomes.get)
+    a = atual[(atual["mercado"] == mk) & (atual["mestre"] != "_score")].copy()
+    num_cols = ["peso", "peso_base", "ic_hist", "n_hist", "ic_vivo", "n_vivo", "acerto_vivo"]
+    a[num_cols] = a[num_cols].apply(pd.to_numeric, errors="coerce")
+    a["var"] = a["peso"] / a["peso_base"] - 1
+    a = a.sort_values("peso", ascending=False)[["mestre", "peso_base", "peso", "var", "ic_hist", "n_hist",
+                                                 "ic_vivo", "n_vivo", "acerto_vivo"]]
+    a["situacao"] = ["DESLIGADO" if w == 0 else "REFORÇADO" if v > 0.15 else "REDUZIDO" if v < -0.15 else "NEUTRO"
+                     for w, v in zip(a["peso"], a["var"])]
+    a.columns = ["MESTRE", "PESO BASE", "PESO ATUAL", "VAR", "IC HIST", "PER. HIST", "IC VIVO", "PER. VIVO",
+                 "ACERTO VIVO", "SITUAÇÃO"]
+    s = estilo(a, {"PESO BASE": lambda x: num(x, 2), "PESO ATUAL": lambda x: num(x, 2), "VAR": lambda x: pct(x, 0),
+                   "IC HIST": lambda x: num(x, 3, True), "PER. HIST": lambda x: num(x, 0),
+                   "IC VIVO": lambda x: num(x, 3, True), "PER. VIVO": lambda x: num(x, 0),
+                   "ACERTO VIVO": lambda x: pct(x, 0, False)}, ["VAR", "IC HIST", "IC VIVO"])
+    s = _map(s, lambda x: {"REFORÇADO": f"color: {VERDE}", "DESLIGADO": f"color: {VERMELHO}",
+                           "REDUZIDO": f"color: {AMBAR}"}.get(x, f"color: {CINZA}"), ["SITUAÇÃO"])
+    st.dataframe(s, hide_index=True, width="stretch")
+    nota("IC HIST: acerto medido no passado (CALIBRAR). IC VIVO: acerto nas previsões reais deste bot. "
+         "Peso sobe com IC positivo e desce com negativo, mais quanto mais evidência; muda no máx. "
+         f"{float(ap.get('passo_max', 0.10)):.0%} por dia. O LLM só é medido ao vivo.")
+    hist = pa[(pa["mercado"] == mk) & (pa["mestre"] != "_score")].copy()
+    if hist["data"].nunique() > 1:
+        hist["data"] = pd.to_datetime(hist["data"])
+        st.altair_chart(alt.Chart(hist).mark_line(strokeWidth=1.3).encode(
+            x=alt.X("data:T", title=None, axis=alt.Axis(format="%d/%m", labelAngle=0)),
+            y=alt.Y("peso:Q", title="peso"), color=alt.Color("mestre:N", legend=alt.Legend(orient="bottom",
+                                                                                          columns=6, title=None)),
+            tooltip=["mestre", alt.Tooltip("data:T", format="%d/%m/%Y"), alt.Tooltip("peso:Q", format=".2f")]
+        ).properties(height=220), width="stretch")
+
+    secao("O QUE DEU CERTO E ERRADO NAS ORDENS")
+    av = consulta("SELECT * FROM avaliacao_ordens")
+    if av.empty:
+        nota(f"nenhuma ordem com {h} dias completos ainda")
+        return
+    g = av.groupby("tipo").agg(n=("bom", "size"), bom=("bom", "mean"), ret=("ret_depois", "mean"),
+                               mkt=("ret_mercado", "mean")).reset_index()
+    g.columns = ["TIPO", "ORDENS", "ACERTO", f"ATIVO EM {h}D", f"MERCADO EM {h}D"]
+    st.dataframe(estilo(g, {"ACERTO": lambda x: pct(x, 0, False), f"ATIVO EM {h}D": lambda x: pct(x, 1),
+                            f"MERCADO EM {h}D": lambda x: pct(x, 1)}, [f"ATIVO EM {h}D", f"MERCADO EM {h}D"]),
+                 hide_index=True, width="stretch")
+    nota("compra boa = o ativo bateu o mercado depois; venda boa = o ativo foi pior que o mercado depois "
+         "(a venda evitou perda). As regras de risco não mudam sozinhas: veja as sugestões.")
+    from bot.aprendizado import diagnostico
+    sug = diagnostico(av)
+    for x in sug:
+        st.markdown(f'<div class="erro" style="color:{AMBAR};border-color:{AMBAR}">SUGESTÃO: {html.escape(x)}</div>',
+                    unsafe_allow_html=True)
+    if not sug:
+        nota("sem sugestões por enquanto (são necessárias ao menos 8 ordens de um tipo)")
+    piores = av[av["bom"] == 0].assign(rel=lambda d: d["ret_depois"] - d["ret_mercado"].fillna(0))
+    if not piores.empty:
+        secao("PIORES DECISÕES")
+        piores = piores.reindex(piores["rel"].abs().sort_values(ascending=False).index).head(10)
+        t = piores[["ts", "ticker", "tipo", "preco", "preco_depois", "ret_depois", "ret_mercado"]].copy()
+        t["ts"] = pd.to_datetime(t["ts"]).dt.strftime("%d/%m/%y")
+        t.columns = ["DATA", "ATIVO", "TIPO", "PREÇO", f"PREÇO +{h}D", f"VAR ATIVO {h}D", f"VAR MERCADO {h}D"]
+        st.dataframe(estilo(t, {"PREÇO": brl, f"PREÇO +{h}D": brl, f"VAR ATIVO {h}D": lambda x: pct(x, 1),
+                                f"VAR MERCADO {h}D": lambda x: pct(x, 1)},
+                            [f"VAR ATIVO {h}D", f"VAR MERCADO {h}D"]), hide_index=True,
+                     width="stretch")
+
+
+for aba, fn in zip(abas, [aba_carteira, aba_ordens, aba_sinais, aba_universo, aba_backtest, aba_log,
+                          aba_aprendizado]):
     with aba:
         protegido(fn)

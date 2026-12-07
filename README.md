@@ -20,6 +20,7 @@ python main.py ciclo       # uma rodada
 python main.py loop        # contínuo (intervalo em config.yaml)
 python main.py relatorio   # desempenho e ranking dos mestres
 python main.py universo    # membros atuais de cada índice usados no ao vivo
+python main.py calibrar    # mede o acerto histórico de cada mestre (ponto de partida do aprendizado)
 ```
 
 ## Terminal de operação (painel local)
@@ -34,6 +35,21 @@ Outros sistemas: `python -m streamlit run painel.py`.
   roda em segundo plano (continua com o navegador fechado) e grava em `dados/loop.log`.
 - Trava `dados/ciclo.lock`: nunca há dois ciclos ao mesmo tempo na mesma carteira (o botão de ciclo
   fica bloqueado com o loop ligado; trava de processo que morreu expira em 2 h).
+
+## Aprendizado contínuo (o bot confere as próprias previsões)
+1. **Diário:** todo dia o ciclo grava o voto de cada mestre, do LLM e o score final em cada ativo, com o preço.
+2. **Correção:** depois de `aprendizado.horizonte_dias` (21), mede o **IC** de cada um: a correlação entre o voto e o
+   retorno seguinte, comparando os ativos do mesmo mercado no mesmo dia (IC > 0 = o preferido rendeu mais).
+3. **Histórico:** `python main.py calibrar [ibov|sp500|cripto]` (ou o botão no painel) refaz os votos dos mestres
+   em cada fim de mês desde `backtest.inicio`, só com dados da época e o universo do índice da época, e mede o IC.
+   Vira o ponto de partida dos pesos. O LLM não tem histórico honesto (o modelo já "leu" o futuro): só ao vivo.
+   Nos EUA não há balanços históricos gratuitos: lá só os mestres de preço são medidos no histórico.
+4. **Pesos por mercado:** `peso = base × clip(1 + IC confiável / 0,05, 0, 3)`. Pouca evidência quase não mexe;
+   quem erra de forma consistente vai a zero; o histórico conta no máx. como 36 períodos, então com o tempo o
+   desempenho ao vivo manda. Muda no máx. 10% por dia. Evidência contada em períodos independentes.
+5. **Ordens:** cada compra/venda é conferida 21 dias depois (a compra bateu o mercado? a venda evitou perda?).
+   Stops, take profit e limiares **não** mudam sozinhos: o painel mostra sugestões.
+Painel: aba `[7] APRENDIZADO`. Desligar: `aprendizado.ativo: false`.
 
 ## Modo ao vivo pelos índices
 Com `universo.modo: indices` no `config.yaml`, o `ciclo`/`loop` não usa mais a lista escolhida a dedo:
