@@ -3,9 +3,10 @@ Uso:
   python main.py ciclo       # roda uma análise + decisões simuladas
   python main.py loop        # roda continuamente (deixe 3 meses)
   python main.py relatorio   # desempenho, operações e ranking dos mestres
-  python main.py backtest [acoes|cripto|tudo|b3|ibov|sp500] [--sintetico] [--sem-ir] [--capital 100000]
+  python main.py backtest [acoes|cripto|tudo|b3|ibov|sp500|cripto_hist] [--sintetico] [--sem-ir] [--capital 100000]
   python main.py ibov [--importar arq1.csv ...]  # composição histórica do Ibovespa (sem sobreviventes)
   python main.py sp500 [--importar fotos.csv]    # composição histórica do S&P 500 e cobertura de preços
+  python main.py cripto                         # top N criptos por liquidez em cada mês (inclui as que morreram)
   python main.py cvm [--atualizar]          # baixa/processa balanços da CVM
   python main.py fundamentos PETR4.SA       # confere os múltiplos históricos de um ticker
 """
@@ -46,17 +47,28 @@ def backtest(cfg, args, ibov=False):
     from bot.backtest import rodar
 
     bt = cfg["backtest"]
-    universo = next((a for a in args if a in ("acoes", "cripto", "tudo", "b3", "ibov", "sp500")), "tudo")
+    universo = next((a for a in args if a in ("acoes", "cripto", "tudo", "b3", "ibov", "sp500", "cripto_hist")), "tudo")
     if universo == "ibov":
         return backtest_ibov(cfg, args)
     sp = universo == "sp500"
+    ch = universo == "cripto_hist"
     tickers = {"acoes": cfg["ativos"]["acoes"], "cripto": cfg["ativos"]["cripto"],
                "tudo": cfg["ativos"]["acoes"] + cfg["ativos"]["cripto"],
-               "b3": bt.get("universo_b3", []), "sp500": []}[universo]
+               "b3": bt.get("universo_b3", []), "sp500": [], "cripto_hist": []}[universo]
     universo = "ibov" if ibov else universo
     print(f"Backtest '{universo}' desde {bt['inicio']} — baixando dados...")
     comp, bruto_b3, dy_b3, dy_sp = None, None, None, None
-    if sp and "--sintetico" in args:
+    if ch and "--sintetico" in args:
+        print("*** MODO SINTÉTICO: preços inventados, só para testar o código ***")
+        px, cdi = precos.sintetico([f"C{k:03d}-USD" for k in range(40)], bt["inicio"])
+        px, comp = sp500_sintetico(px)
+        refs = {}
+    elif ch:
+        px, comp = carregar_cripto(cfg, bt["inicio"])
+        cdi = precos.cdi_diario(bt["inicio"], bt["cdi_fallback_anual"])
+        refs = {n: precos.carregar([t], bt["inicio"]).iloc[:, 0] for n, t in bt["referencias"].items()
+                if t.endswith("-USD")}
+    elif sp and "--sintetico" in args:
         print("*** MODO SINTÉTICO: preços inventados, só para testar o código ***")
         px, cdi = precos.sintetico([f"US{k:03d}" for k in range(60)], bt["inicio"])
         px, comp = sp500_sintetico(px)
@@ -108,8 +120,9 @@ def backtest(cfg, args, ibov=False):
             print(f"[cvm] fundamentos indisponíveis ({e}); rodando só estratégias de preço.")
     if comp is not None:
         ctx = {**(ctx or {}), "universo": comp}
-        print("Universo: composição histórica do " + ("S&P 500 em cada data" if sp else "Ibovespa em cada quadrimestre")
-              + " (sem viés de sobrevivência).")
+        nome_u = "das criptos (top por liquidez, mês a mês)" if ch else \
+            "do S&P 500 em cada data" if sp else "do Ibovespa em cada quadrimestre"
+        print(f"Universo: composição histórica {nome_u} (sem viés de sobrevivência).")
     from bot.impostos import Regras, categoria
     regras = Regras.de_config(cfg.get("impostos"), ativo="--sem-ir" not in args)
     capital = float(args[args.index("--capital") + 1]) if "--capital" in args else float(bt.get("capital", 10_000))
@@ -280,11 +293,44 @@ def carregar_sp500(cfg, inicio: str, verbose=True):
     return px, dy, comp
 
 
+def carregar_cripto(cfg, inicio: str, verbose=True):
+    """Top N criptos por liquidez em cada mês + preços de todas que passaram por ele (inclusive mortas)."""
+    import pandas as pd
+    from bot import cripto, precos
+    cc = cfg.get("cripto_hist") or {}
+    ini = max(pd.Timestamp(inicio), pd.Timestamp(cc.get("inicio", "2018-01-01")))
+    hist = cripto.historico("2017-08-01", log=print if verbose else None)
+    if hist.empty:
+        raise RuntimeError("sem dados da Binance — verifique a internet")
+    comp = cripto.reconstruir(hist, str(ini.date()), top=cc.get("top", 20), janela=cc.get("janela_dias", 90),
+                              log=print if verbose else None)
+    usd_px = cripto.precos(hist, comp.tickers())
+    usd = precos.dolar("2017-01-01")
+    px = usd_px.mul(usd.reindex(usd_px.index.union(usd.index)).ffill().reindex(usd_px.index), axis=0)
+    px = precos.ffill_vivos(px).dropna(how="all")
+    if verbose:
+        fim = hist["data"].max()
+        ultimos = hist.groupby("ticker")["data"].max()
+        mortas = sorted(t for t in comp.todos if (fim - ultimos.get(t, fim)).days > 30)
+        print(f"Moedas que passaram pelo top {cc.get('top', 20)} e não são mais negociadas na Binance "
+              f"({len(mortas)}): {' '.join(t.replace('-USD', '') for t in mortas[:30])}")
+    return px, comp
+
+
+def cripto_cmd(cfg, args):
+    import pandas as pd
+    px, comp = carregar_cripto(cfg, cfg["backtest"]["inicio"])
+    atual = sorted(t.replace("-USD", "") for t in comp.em(pd.Timestamp.now()))
+    print(f"\nTop vigente ({len(atual)}): {' '.join(atual)}")
+    r = comp.resumo().set_index("inicio")["membros"]
+    print(f"{len(r)} meses desde {r.index[0].date()}.")
+
+
 def sp500_sintetico(px, seed=5):
     """Composição e 'mortes' inventadas para testar o fluxo sem internet."""
     from bot.sp500 import ComposicaoSP
     px, comp_b3 = ibov_sintetico(px, seed)
-    tira = lambda s: {t.replace(".SA", "") for t in s}
+    tira = lambda s: {t[:-3] if t.endswith(".SA") else t for t in s}
     inicios = list(comp_b3._inicios)
     return px, ComposicaoSP(inicios, [tira(comp_b3._por_inicio[i]) for i in comp_b3._inicios], "sintetica")
 
@@ -397,6 +443,8 @@ def main():
         return ibov_cmd(cfg, sys.argv[2:])
     if cmd == "sp500":
         return sp500_cmd(cfg, sys.argv[2:])
+    if cmd == "cripto":
+        return cripto_cmd(cfg, sys.argv[2:])
     if cmd == "cvm":
         return cvm_cmd(cfg, sys.argv[2:])
     if cmd == "fundamentos":

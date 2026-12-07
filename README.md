@@ -59,6 +59,17 @@ python main.py backtest sp500                 # backtest só com quem estava no 
 - **Preços:** Yahoo em lote (centenas de papéis numa chamada, já com os dividendos na data ex, para o retorno e para os 30% retidos).
 - **Limitação importante:** o Yahoo apaga empresas compradas ou falidas, e não há equivalente gratuito ao COTAHIST da B3. O comando mostra a **cobertura** (fração do índice com preço em cada ano) e a lista do que falta. Esse é o viés de sobrevivência que sobra. Para preencher, coloque arquivos em `dados/precos_extras/<TICKER>.csv` (colunas Date, Close ajustado em US$, Dividends opcional).
 
+## Cripto histórico (sem viés de sobrevivência)
+```bash
+python main.py cripto                  # composição mês a mês e moedas mortas que passaram pelo top
+python main.py backtest cripto_hist    # backtest só com as moedas que estavam no top em cada mês
+```
+- **Preços:** Binance, pares em USDT (tratados como US$, convertidos para R$). O arquivo público `data.binance.vision` guarda o histórico diário de **todos** os pares que já existiram, inclusive os retirados (LUNA, FTT...). Os pares ainda negociados vêm da API pública (`bot/cripto.py`).
+- **Composição:** não há valor de mercado histórico gratuito, então o critério é liquidez. No 1º dia de cada mês, entram as N mais negociadas pela mediana do volume diário nos 90 dias **anteriores**, com pelo menos 60 dias de negociação. Configure em `config.yaml -> cripto_hist`.
+- **Fora do universo:** stablecoins (pela lista e por preço grudado em US$ 1), tokens alavancados (BTCUP, ETHBEAR), tokens embrulhados (WBTC) e moedas fiduciárias.
+- **Moeda que deixa de ser negociada:** vira caixa pelo último preço. Se ela desabou antes (como a LUNA), a perda entra no resultado.
+- **Limitações:** começa em 2018 (os pares em USDT da Binance são de ago/2017). Volume da Binance não é valor de mercado: moedas muito negociadas e pequenas podem entrar no top. Moedas que nunca foram listadas na Binance ficam de fora.
+
 ## Imposto de renda no backtest
 Ligado por padrão (`bot/impostos.py`, regras em `config.yaml -> impostos`), como pessoa física:
 - **Ações B3:** 15% do lucro líquido do mês; isento se vender até R$ 20 mil no mês; prejuízo compensa lucros futuros.
@@ -91,6 +102,6 @@ python main.py backtest b3          # backtest com ~36 ações da B3, incluindo 
 - No modo ao vivo (`ciclo`/`loop`), ativos em BRL e USD ainda somam sem conversão de câmbio (o backtest já converte).
 - IR simplificado: imposto do mês pago no 1º dia do mês seguinte; JCP tratado como dividendo isento (na prática tem 15% retido na fonte); trocas de parâmetro no walk-forward não geram imposto; o S&P de referência é só preço (sem dividendos).
 - Units (ex.: TAEE11, KLBN11) ficam de fora: o nº de ações da CVM não bate com a cotação da unit.
-- Os universos `acoes`, `b3` e `tudo` têm viés de sobrevivência (empresas que existem hoje). Para ações brasileiras use `ibov`; para americanas, `sp500` (que ainda perde as empresas que o Yahoo apagou: veja a cobertura).
+- Os universos `acoes`, `b3` e `tudo` têm viés de sobrevivência (empresas que existem hoje). Para ações brasileiras use `ibov`; para americanas, `sp500` (que ainda perde as empresas que o Yahoo apagou: veja a cobertura); para cripto, `cripto_hist`.
 - Fundamentos vêm do Yahoo e às vezes faltam; o mestre então fica neutro.
 - 3 meses de simulação é pouco para provar estratégia — compare sempre com o benchmark (Ibovespa / BTC parado).

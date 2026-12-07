@@ -84,3 +84,9 @@ sp500:
   # Troca de ticker da MESMA empresa (histórico no Yahoo fica no símbolo novo). Já há uma lista
   # embutida em bot/sp500.py; acrescente aqui as que o comando "python main.py sp500" apontar.
   renomeados: {}
+
+# Universo cripto histórico (python main.py backtest cripto_hist): Binance, pares em USDT
+cripto_hist:
+  inicio: "2018-01-01"         # pares em USDT da Binance começam em ago/2017
+  top: 20                      # as N mais negociadas em cada mês
+  janela_dias: 90              # volume mediano dos 90 dias anteriores
