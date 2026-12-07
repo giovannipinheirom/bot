@@ -227,7 +227,42 @@ def montar_ttm(df: pd.DataFrame) -> pd.DataFrame:
             out.at[i, k] = r[f"{k}_ytd"] + a[f"{k}_ytd"] - r[f"{k}_ant"]
     # se faltar algum pedaço (ex.: 1º ITR sem DFP anterior), mantém os 12 meses do documento anterior
     out[FLUXOS] = out.groupby("cnpj")[FLUXOS].ffill()
-    return out[["cnpj", "dt_refer", "doc", "disponivel"] + FLUXOS + ESTOQUES + ["acoes"]]
+    # dividendos acumulados no ano ficam guardados para reconstruir o que foi pago em cada trimestre
+    return out[["cnpj", "dt_refer", "doc", "disponivel", "ini_exerc"] + FLUXOS + ESTOQUES +
+               ["acoes", "dividendos_ytd"]]
+
+
+def proventos_trimestrais(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Dividendos + JCP pagos em cada trimestre, POR AÇÃO, a partir do fluxo de caixa:
+      trimestre = acumulado no ano até ele - acumulado até o trimestre anterior (4º tri = DFP - 3º ITR).
+    Ano sem ITR (ex.: antes de 2011): o total anual é dividido igualmente pelos 4 trimestres.
+    A CVM informa quando o dinheiro SAIU do caixa, não a data-com: o crédito vai no fim do trimestre.
+    Devolve colunas: cnpj, data (fim do trimestre), por_acao.
+    """
+    need = {"cnpj", "dt_refer", "ini_exerc", "dividendos_ytd", "acoes"}
+    if df is None or df.empty or not need <= set(df.columns):
+        return pd.DataFrame(columns=["cnpj", "data", "por_acao"])
+    d = df.dropna(subset=["ini_exerc", "dividendos_ytd"]).copy()
+    d["dt"] = pd.to_datetime(d["dt_refer"])
+    linhas = []
+    for (cnpj, ini), g in d.sort_values("dt").groupby(["cnpj", "ini_exerc"]):
+        g = g.drop_duplicates("dt", keep="last")
+        if len(g) == 1 and g["doc"].iloc[0] == "DFP":   # só o anual: divide em 4
+            r = g.iloc[0]
+            for k in range(4):
+                fim = pd.Timestamp(ini) + pd.DateOffset(months=3 * (k + 1)) - pd.Timedelta(days=1)
+                linhas.append((cnpj, fim, r["dividendos_ytd"] / 4, r["acoes"]))
+            continue
+        anterior = 0.0
+        for _, r in g.iterrows():
+            pago = max(0.0, r["dividendos_ytd"] - anterior)  # revisão que reduz o acumulado: ignora
+            anterior = max(anterior, r["dividendos_ytd"])
+            linhas.append((cnpj, r["dt"], pago, r["acoes"]))
+    out = pd.DataFrame(linhas, columns=["cnpj", "data", "valor", "acoes"])
+    out = out[(out["valor"] > 0) & (out["acoes"] > 0)]
+    out["por_acao"] = out["valor"] / out["acoes"]
+    return out[["cnpj", "data", "por_acao"]].reset_index(drop=True)
 
 
 def atualizar(ano_inicio: int = 2010, trimestral: bool = True) -> pd.DataFrame:
@@ -286,6 +321,12 @@ class Fundamentos:
         df["cresc_lucro"] = np.where(ant > 0, df["lucro"].to_numpy() / ant - 1, np.nan)
         self.por_cnpj = {c: g.sort_values("disponivel").reset_index(drop=True) for c, g in df.groupby("cnpj")}
         self.mapa = mapa
+        prov = proventos_trimestrais(df)
+        self._proventos = {c: g.set_index("data")["por_acao"].sort_index() for c, g in prov.groupby("cnpj")}
+
+    def proventos(self, ticker: str) -> pd.Series:
+        """Dividendos + JCP por ação (R$ da época), creditados no fim do trimestre em que foram pagos."""
+        return self._proventos.get(self.cnpj(ticker) or "", pd.Series(dtype=float))
 
     @classmethod
     def carregar(cls, manual: dict | None = None, atualizar_dados: bool = False, ano_inicio: int = 2010,
@@ -293,7 +334,7 @@ class Fundamentos:
         df = None
         if SAIDA.exists() and not atualizar_dados:
             df = pd.read_csv(SAIDA, dtype={"cnpj": str, "dt_refer": str})
-            if "doc" not in df.columns or (trimestral and not (df["doc"] == "ITR").any()):
+            if "dividendos_ytd" not in df.columns or (trimestral and not (df["doc"] == "ITR").any()):
                 df = None  # cache de versão antiga ou sem trimestrais: reprocessa
         if df is None:
             df = atualizar(ano_inicio, trimestral)

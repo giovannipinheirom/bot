@@ -140,6 +140,42 @@ def precos(df: pd.DataFrame, tickers=None) -> tuple[pd.DataFrame, pd.DataFrame, 
     return pd.DataFrame(aj), cru, eventos
 
 
+# ============================================================================ proventos
+def com_proventos(px_aj: pd.DataFrame, cru: pd.DataFrame, fund, max_dy: float = 0.25):
+    """
+    Soma dividendos/JCP (estimados pela CVM) aos preços da B3, que vêm sem proventos.
+    Para cada pagamento: yield = valor por ação ÷ preço cru do dia (mesma base de ações da época),
+    creditado no último pregão até o fim do trimestre, enquanto o papel ainda era negociado.
+    Retorna (preços com proventos reinvestidos, dividend yield diário, {ticker: yield médio anual}).
+    """
+    tr, dy_cols, resumo, suspeitos = {}, {}, {}, []
+    for t in px_aj.columns:
+        s = px_aj[t].dropna()
+        prov = fund.proventos(t) if fund is not None else pd.Series(dtype=float)
+        dy = pd.Series(0.0, index=s.index)
+        if len(s) and len(prov):
+            c = cru[t].reindex(s.index).ffill() if t in cru else s
+            for data, valor in prov.items():
+                if data < s.index[0] or data > s.index[-1]:
+                    continue  # pago antes de o papel existir na série ou depois de sair da bolsa
+                dia = s.index[s.index.searchsorted(data, side="right") - 1]
+                y = valor / c[dia] if c[dia] else np.nan
+                if not np.isfinite(y) or y <= 0:
+                    continue
+                if y > max_dy:  # >25% num trimestre: quase sempre erro de nº de ações/unidade
+                    suspeitos.append((t, dia.date(), y))
+                    continue
+                dy[dia] += y
+        tr[t] = s * (1 + dy).cumprod()
+        dy_cols[t] = dy
+        anos = max((s.index[-1] - s.index[0]).days / 365.25, 0.25) if len(s) else 1
+        resumo[t] = dy.sum() / anos
+    if suspeitos:
+        print(f"[b3] {len(suspeitos)} proventos ignorados por yield > {max_dy:.0%} no trimestre (confira): "
+              + ", ".join(f"{t} {d} {y:.0%}" for t, d, y in suspeitos[:8]))
+    return pd.DataFrame(tr), pd.DataFrame(dy_cols).fillna(0.0), resumo
+
+
 # ============================================================================ carteiras
 def inicio_quadrimestre(d) -> pd.Timestamp:
     """Ibovespa: carteiras de janeiro-abril, maio-agosto e setembro-dezembro."""

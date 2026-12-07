@@ -53,14 +53,14 @@ def backtest(cfg, args, ibov=False):
                "b3": bt.get("universo_b3", [])}[universo]
     universo = "ibov" if ibov else universo
     print(f"Backtest '{universo}' desde {bt['inicio']} — baixando dados...")
-    comp, bruto_b3 = None, None
+    comp, bruto_b3, dy_b3 = None, None, None
     if ibov and "--sintetico" in args:
         print("*** MODO SINTÉTICO: preços inventados, só para testar o código ***")
         px, cdi = precos.sintetico(tickers + ["MORT3.SA", "FALI3.SA", "OPAX3.SA"], bt["inicio"])
         px, comp = ibov_sintetico(px)
         refs = {}
     elif ibov:
-        px, bruto_b3, comp = carregar_ibov(cfg, bt["inicio"])
+        px, bruto_b3, comp, dy_b3 = carregar_ibov(cfg, bt["inicio"])
         cdi = precos.cdi_diario(bt["inicio"], bt["cdi_fallback_anual"])
         refs = {n: precos.carregar([t], bt["inicio"]).iloc[:, 0] for n, t in bt["referencias"].items()
                 if not t.endswith("-USD")}
@@ -104,6 +104,9 @@ def backtest(cfg, args, ibov=False):
     com_ir_div = [t for t in px.columns if regras.aliq_dividendos(categoria(t)) > 0]
     if com_ir_div and "--sintetico" not in args:
         dy = precos.dividend_yield(com_ir_div, bt["inicio"])
+        if dy_b3 is not None:  # papéis que saíram da bolsa: yield estimado pela CVM
+            extra = dy_b3[[c for c in dy_b3.columns if c in com_ir_div and c not in dy.columns]]
+            dy = pd.concat([dy, extra], axis=1).fillna(0.0)
     ir = {"regras": regras, "capital": capital, "dy": dy}
     print(f"IR: {'LIGADO' if regras.ativo else 'desligado'}  |  capital inicial R$ {capital:,.0f}")
     print(f"{px.shape[1]} ativos, {px.index[0].date()} a {px.index[-1].date()}. Simulando...")
@@ -155,6 +158,7 @@ def backtest(cfg, args, ibov=False):
 
 def carregar_ibov(cfg, inicio: str, verbose=True):
     """Composição histórica + preços de TODOS que passaram pelo índice (inclusive os que sumiram)."""
+    import numpy as np
     import pandas as pd
     from bot import b3, precos
     ano0 = pd.Timestamp(inicio).year - 1  # 12 meses antes do 1º quadrimestre
@@ -186,20 +190,34 @@ def carregar_ibov(cfg, inicio: str, verbose=True):
     falta = [t for t in tickers if f"{t}.SA" not in px_y.columns]
     aj, cru, eventos = b3.precos(hist, tickers)
     px_c = aj[[t for t in falta if t in aj.columns]].rename(columns=lambda t: f"{t}.SA")
+    cru_sa = cru.rename(columns=lambda t: f"{t}.SA")
+    # a série da B3 vem sem proventos: soma dividendos/JCP estimados pelo fluxo de caixa da CVM
+    dy_b3, info_prov = None, ""
+    try:
+        from bot import cvm
+        fund = cvm.Fundamentos.carregar(cfg["cvm"].get("cnpj_manual"), False, cfg["cvm"].get("ano_inicio", 2010),
+                                        cfg["cvm"].get("trimestral", True))
+        px_c, dy_b3, medias = b3.com_proventos(px_c, cru_sa, fund)
+        com = [t for t, m in medias.items() if m > 0]
+        if medias:
+            info_prov = (f"; proventos da CVM em {len(com)} de {len(medias)} "
+                         f"(yield médio {np.mean([medias[t] for t in com]) if com else 0:.1%} a.a.)")
+    except Exception as e:
+        print(f"[cvm] sem proventos para os papéis que saíram da bolsa ({e}) — retorno deles fica sem dividendos")
     px = pd.concat([px_y, px_c], axis=1)
     px = precos.ffill_vivos(px[px.index >= pd.Timestamp(inicio)].sort_index()).dropna(how="all")
-    bruto = precos.ffill_vivos(cru.rename(columns=lambda t: f"{t}.SA"))
+    bruto = precos.ffill_vivos(cru_sa)
     sem = [t for t in tickers if f"{t}.SA" not in px.columns]
     if verbose:
         print(f"\nIbovespa desde {inicio}: {len(tickers)} papéis passaram pelo índice -> "
-              f"{px_y.shape[1]} com preço do Yahoo, {px_c.shape[1]} só da B3 (saíram da bolsa; sem dividendos), "
+              f"{px_y.shape[1]} com preço do Yahoo, {px_c.shape[1]} só da B3 (saíram da bolsa){info_prov}, "
               f"{len(sem)} sem preço" + (f": {' '.join(sem[:15])}" if sem else ""))
         ev = {t: e for t, e in eventos.items() if t in falta}
         if ev:
             print("Desdobramentos/grupamentos detectados nos preços da B3 (confira):")
             for t, e in list(ev.items())[:20]:
                 print("   ", t, ", ".join(f"{d.date()} x{f:g}" for d, f in e))
-    return px, bruto, comp
+    return px, bruto, comp, dy_b3
 
 
 def ibov_sintetico(px, seed=11):
@@ -233,7 +251,7 @@ def ibov_cmd(cfg, args):
         novas = pd.concat([b3.importar_csv_b3(a) for a in arqs], ignore_index=True)
         b3.salvar_oficiais(novas)
         print(f"{len(arqs)} arquivo(s), {novas['inicio'].nunique()} quadrimestre(s) oficiais importados.")
-    px, _, comp = carregar_ibov(cfg, cfg["backtest"]["inicio"])
+    px, _, comp, _ = carregar_ibov(cfg, cfg["backtest"]["inicio"])
     r = comp.resumo()
     print("\nPapéis por quadrimestre (fonte):")
     print(r.tail(12).to_string())

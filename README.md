@@ -43,7 +43,8 @@ python main.py backtest ibov                # backtest só com quem estava no í
 ```
 - **Composição:** reconstruída para cada quadrimestre (jan/mai/set) pela metodologia do Ibovespa, usando só os 12 meses anteriores: Índice de Negociabilidade no top 85%, presença ≥ 95% dos pregões, volume ≥ 0,1%, preço ≥ R$ 1 (`bot/b3.py`).
 - **Carteiras oficiais:** importadas ou capturadas automaticamente da B3 (o modo ao vivo guarda a carteira do dia 1x por dia). Substituem a reconstruída no mesmo quadrimestre, e o comando `ibov` mostra o acerto da reconstrução.
-- **Preços de quem saiu da bolsa:** vêm da série histórica oficial da B3 (COTAHIST). Desdobramentos são detectados automaticamente e listados para conferência. Esses papéis ficam **sem dividendos**, então o resultado sai um pouco pessimista.
+- **Preços de quem saiu da bolsa:** vêm da série histórica oficial da B3 (COTAHIST). Desdobramentos são detectados automaticamente e listados para conferência.
+- **Dividendos de quem saiu da bolsa:** estimados pelo fluxo de caixa da CVM (dividendos + JCP pagos em cada trimestre ÷ ações da época) e reinvestidos. A CVM não informa a data-com: o crédito vai no último pregão do trimestre em que o dinheiro foi pago, e pagamentos depois da saída da bolsa ficam de fora. Antes de 2011, sem ITR, o total anual é dividido pelos 4 trimestres. Yields acima de 25% num trimestre são descartados e listados, porque costumam ser erro no número de ações.
 - **Saída da bolsa:** quando um papel para de ser negociado (OPA, falência, incorporação), a posição vira caixa pelo último preço, com IR sobre o resultado. O preço não fica congelado.
 - **Renomeações** (ex.: BVMF3 → B3SA3) aparecem como saída de um papel e entrada de outro, gerando uma troca a mais.
 
