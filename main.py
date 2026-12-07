@@ -197,11 +197,14 @@ def carregar_ibov(cfg, inicio: str, verbose=True):
         from bot import cvm
         fund = cvm.Fundamentos.carregar(cfg["cvm"].get("cnpj_manual"), False, cfg["cvm"].get("ano_inicio", 2010),
                                         cfg["cvm"].get("trimestral", True))
-        px_c, dy_b3, medias = b3.com_proventos(px_c, cru_sa, fund)
-        com = [t for t, m in medias.items() if m > 0]
-        if medias:
-            info_prov = (f"; proventos da CVM em {len(com)} de {len(medias)} "
-                         f"(yield médio {np.mean([medias[t] for t in com]) if com else 0:.1%} a.a.)")
+        px_c, dy_b3, res = b3.com_proventos(px_c, cru_sa, fund, b3.datas_ex(hist))
+        com = [t for t, r in res.items() if r["yield_anual"] > 0]
+        pag = sum(r["pagamentos"] for r in res.values())
+        casados = sum(r["com_data_ex"] for r in res.values())
+        if res:
+            info_prov = (f"; proventos da CVM em {len(com)} de {len(res)} "
+                         f"(yield médio {np.mean([res[t]['yield_anual'] for t in com]) if com else 0:.1%} a.a.; "
+                         f"{casados / pag if pag else 0:.0%} dos pagamentos na data-com real)")
     except Exception as e:
         print(f"[cvm] sem proventos para os papéis que saíram da bolsa ({e}) — retorno deles fica sem dividendos")
     px = pd.concat([px_y, px_c], axis=1)

@@ -3,6 +3,7 @@ Composição histórica do Ibovespa SEM viés de sobrevivência.
 
 1) Série histórica oficial da B3 (COTAHIST): todos os negócios de todos os papéis desde sempre,
    inclusive empresas que já saíram da bolsa (falências, OPAs, incorporações).
+   A especificação do papel traz as marcas da B3 de data ex (ED/EJ/EDJ): usadas como data-com.
 2) Carteira de cada quadrimestre (jan-abr, mai-ago, set-dez) RECONSTRUÍDA pela metodologia do
    Ibovespa, usando só os 12 meses anteriores ao início do quadrimestre:
      - Índice de Negociabilidade IN = (n/N)^(1/3) * (v/V)^(2/3), dentro dos 85% acumulados;
@@ -48,7 +49,8 @@ def _parse_linha(l: str):
         return None
     fat = int(l[_F["fatcot"]]) or 1
     return (l[_F["data"]], l[_F["ticker"]].strip(), int(l[_F["fech"]]) / 100 / fat,
-            int(l[_F["negocios"]]), int(l[_F["quantidade"]]), int(l[_F["volume"]]) / 100)
+            int(l[_F["negocios"]]), int(l[_F["quantidade"]]), int(l[_F["volume"]]) / 100,
+            re.sub(r"\s+", " ", especi))
 
 
 def ler_cotahist(arquivo) -> pd.DataFrame:
@@ -57,7 +59,7 @@ def ler_cotahist(arquivo) -> pd.DataFrame:
         with z.open(nome) as f:
             linhas = (_parse_linha(l) for l in io.TextIOWrapper(f, encoding="latin-1"))
             df = pd.DataFrame([x for x in linhas if x],
-                              columns=["data", "ticker", "fech", "negocios", "quantidade", "volume"])
+                              columns=["data", "ticker", "fech", "negocios", "quantidade", "volume", "especi"])
     df["data"] = pd.to_datetime(df["data"], format="%Y%m%d")
     return df
 
@@ -68,7 +70,9 @@ def cotahist(ano: int) -> pd.DataFrame:
     cache = PASTA / f"cotahist_{ano}.csv.gz"
     corrente = ano >= date.today().year
     if cache.exists() and not (corrente and pd.Timestamp.now().timestamp() - cache.stat().st_mtime > 86400):
-        return pd.read_csv(cache, parse_dates=["data"])
+        df = pd.read_csv(cache, parse_dates=["data"])
+        if "especi" in df.columns:   # cache de versão antiga (sem marcas ex): baixa de novo
+            return df
     zarq = PASTA / f"COTAHIST_A{ano}.ZIP"
     try:
         r = requests.get(URL_COTAHIST.format(ano=ano), timeout=600)
@@ -141,37 +145,99 @@ def precos(df: pd.DataFrame, tickers=None) -> tuple[pd.DataFrame, pd.DataFrame, 
 
 
 # ============================================================================ proventos
-def com_proventos(px_aj: pd.DataFrame, cru: pd.DataFrame, fund, max_dy: float = 0.25):
+_EX_RE = re.compile(r"^E[A-Z]{0,3}$")
+
+
+def _marca_ex_proventos(especi: str) -> bool:
+    """'PN  EDJ N2' -> True. Marcas da B3 no 1º pregão ex: ED (dividendo), EJ (juros s/ capital),
+    EDJ, e combinações com bonificação (EDB...). EB/ES/EG (bonificação, subscrição, grupamento) não contam."""
+    for tok in str(especi).split():
+        if _EX_RE.match(tok) and ("D" in tok[1:] or "J" in tok[1:]):
+            return True
+    return False
+
+
+def datas_ex(hist: pd.DataFrame) -> dict:
+    """{ticker: [datas ex]} = pregões em que a marca ED/EJ/EDJ aparece (e não estava no pregão anterior).
+    A data-com é o pregão imediatamente anterior."""
+    if hist.empty or "especi" not in hist.columns:
+        return {}
+    h = hist[["data", "ticker", "especi"]].sort_values(["ticker", "data"])
+    h = h.assign(ex=h["especi"].map(_marca_ex_proventos))
+    h["novo"] = h["ex"] & ~h.groupby("ticker")["ex"].shift(fill_value=False)
+    return {t: list(g["data"]) for t, g in h[h["novo"]].groupby("ticker")}
+
+
+def alocar_ex(pagamentos: pd.Series, exs: list, validade_dias: int = 365) -> list[tuple]:
     """
-    Soma dividendos/JCP (estimados pela CVM) aos preços da B3, que vêm sem proventos.
-    Para cada pagamento: yield = valor por ação ÷ preço cru do dia (mesma base de ações da época),
-    creditado no último pregão até o fim do trimestre, enquanto o papel ainda era negociado.
-    Retorna (preços com proventos reinvestidos, dividend yield diário, {ticker: yield médio anual}).
+    Distribui os pagamentos trimestrais da CVM (data = fim do trimestre do pagamento) entre as
+    datas ex reais. Cada pagamento vai para as datas ex ainda não pagas até o fim daquele trimestre
+    (divididas igualmente). Sem data ex nova nos últimos 12 meses: fica no fim do trimestre.
+    Retorna [(data_credito, valor_por_acao, casou_com_data_ex)].
+    """
+    exs = sorted(pd.Timestamp(e) for e in exs)
+    pendentes, i, out = [], 0, []
+    for fim, valor in pagamentos.sort_index().items():
+        while i < len(exs) and exs[i] <= fim:
+            pendentes.append(exs[i])
+            i += 1
+        limite = fim - pd.Timedelta(days=validade_dias)
+        pendentes = [e for e in pendentes if e > limite]
+        if pendentes:
+            for e in pendentes:
+                out.append((e, valor / len(pendentes), True))
+            pendentes = []
+        else:
+            # sem data ex nova observada: NÃO reaproveita uma data ex antiga (isso jogaria para trás
+            # um dinheiro pago depois -> olhar o futuro). Fica no fim do trimestre: atrasa, nunca adianta.
+            out.append((fim, valor, False))
+    return out
+
+
+def com_proventos(px_aj: pd.DataFrame, cru: pd.DataFrame, fund, exs: dict | None = None, max_dy: float = 0.25):
+    """
+    Soma dividendos/JCP (valor pela CVM) aos preços da B3, que vêm sem proventos.
+    - Com data ex real (marca ED/EJ do COTAHIST): crédito NO DIA EX; yield = valor ÷ fechamento da
+      data-com (pregão anterior), no preço cru da época (mesma base de ações do valor por ação).
+      Vale mesmo que o dinheiro tenha sido pago depois de o papel sair da bolsa.
+    - Sem data ex: crédito no último pregão do trimestre do pagamento, enquanto negociado.
+    Retorna (preços com proventos reinvestidos, dividend yield diário, resumo por ticker).
     """
     tr, dy_cols, resumo, suspeitos = {}, {}, {}, []
     for t in px_aj.columns:
         s = px_aj[t].dropna()
         prov = fund.proventos(t) if fund is not None else pd.Series(dtype=float)
         dy = pd.Series(0.0, index=s.index)
+        casados = total = 0
         if len(s) and len(prov):
             c = cru[t].reindex(s.index).ffill() if t in cru else s
-            for data, valor in prov.items():
-                if data < s.index[0] or data > s.index[-1]:
-                    continue  # pago antes de o papel existir na série ou depois de sair da bolsa
-                dia = s.index[s.index.searchsorted(data, side="right") - 1]
-                y = valor / c[dia] if c[dia] else np.nan
+            ex_t = (exs or {}).get(t.replace(".SA", ""), [])
+            for data, valor, casou in alocar_ex(prov, ex_t):
+                if data <= s.index[0] or data > s.index[-1]:
+                    continue  # antes de o papel existir na série ou depois de sair da bolsa
+                k = s.index.searchsorted(data, side="left" if casou else "right")
+                if casou:
+                    if k >= len(s) or k == 0:
+                        continue
+                    dia, base = s.index[k], c.iloc[k - 1]   # crédito no dia ex; preço da data-com
+                else:
+                    dia = s.index[k - 1]
+                    base = c[dia]
+                y = valor / base if base else np.nan
                 if not np.isfinite(y) or y <= 0:
                     continue
-                if y > max_dy:  # >25% num trimestre: quase sempre erro de nº de ações/unidade
+                if y > max_dy:  # >25% de uma vez: quase sempre erro de nº de ações/unidade
                     suspeitos.append((t, dia.date(), y))
                     continue
                 dy[dia] += y
+                total += 1
+                casados += casou
         tr[t] = s * (1 + dy).cumprod()
         dy_cols[t] = dy
         anos = max((s.index[-1] - s.index[0]).days / 365.25, 0.25) if len(s) else 1
-        resumo[t] = dy.sum() / anos
+        resumo[t] = {"yield_anual": dy.sum() / anos, "pagamentos": total, "com_data_ex": casados}
     if suspeitos:
-        print(f"[b3] {len(suspeitos)} proventos ignorados por yield > {max_dy:.0%} no trimestre (confira): "
+        print(f"[b3] {len(suspeitos)} proventos ignorados por yield > {max_dy:.0%} de uma vez (confira): "
               + ", ".join(f"{t} {d} {y:.0%}" for t, d, y in suspeitos[:8]))
     return pd.DataFrame(tr), pd.DataFrame(dy_cols).fillna(0.0), resumo
 

@@ -72,10 +72,11 @@ def test_carregar_ibov_ponta_a_ponta(monkeypatch, tmp_path):
     dias = pd.bdate_range("2009-01-01", "2012-06-29")
     linhas = []
     for d in dias:
-        linhas.append((d, "VIVA3", 20.0, 3000, 1000, 3e7))                 # ainda negociada
+        linhas.append((d, "VIVA3", 20.0, 3000, 1000, 3e7, "ON NM"))        # ainda negociada
         if d < pd.Timestamp("2011-11-01"):
-            linhas.append((d, "MORT3", 10.0 if d < pd.Timestamp("2010-06-01") else 5.0, 3000, 1000, 3e7))
-    hist = pd.DataFrame(linhas, columns=["data", "ticker", "fech", "negocios", "quantidade", "volume"])
+            esp = "ON EJ NM" if d == pd.Timestamp("2011-02-15") else "ON NM"  # data ex do JCP
+            linhas.append((d, "MORT3", 10.0 if d < pd.Timestamp("2010-06-01") else 5.0, 3000, 1000, 3e7, esp))
+    hist = pd.DataFrame(linhas, columns=["data", "ticker", "fech", "negocios", "quantidade", "volume", "especi"])
     monkeypatch.setattr(b3, "historico", lambda *a, **k: hist)
     monkeypatch.setattr(b3, "carteira_atual_b3", lambda: (_ for _ in ()).throw(ConnectionError()))
     yahoo = pd.DataFrame({"VIVA3.SA": 20.0}, index=dias)
@@ -90,3 +91,64 @@ def test_carregar_ibov_ponta_a_ponta(monkeypatch, tmp_path):
     assert dy["MORT3.SA"].sum() > 0                                            # recebeu proventos
     assert px.loc["2011-10-31", "MORT3.SA"] > 5.0                              # retorno total > preço
     assert bruto.loc["2011-03-31", "MORT3.SA"] == pytest.approx(5.0)
+    assert dy.loc["2011-02-15", "MORT3.SA"] == pytest.approx(0.5 / 5.0)     # 1º tri/2011 na data ex real
+    assert dy.loc["2011-03-31", "MORT3.SA"] == 0
+    assert dy.loc["2011-09-30", "MORT3.SA"] == pytest.approx(0.7 / 5.0)     # sem data ex nova: fim do trimestre
+
+
+# ------------------------------------------------------------------ data-com real (marcas ex da B3)
+def test_marcas_ex():
+    assert b3._marca_ex_proventos("PN EDJ N2") and b3._marca_ex_proventos("ON EJ NM")
+    assert b3._marca_ex_proventos("ON ED") and b3._marca_ex_proventos("PN EDB N1")
+    assert not b3._marca_ex_proventos("ON NM") and not b3._marca_ex_proventos("PN EB N1")
+    assert not b3._marca_ex_proventos("ON ES NM") and not b3._marca_ex_proventos("UNT N2")
+
+
+def test_parser_guarda_especificacao(tmp_path):
+    import zipfile
+    from test_b3 import _linha
+    arq = tmp_path / "C.ZIP"
+    with zipfile.ZipFile(arq, "w") as z:
+        z.writestr("C.TXT", (_linha(especi="PN  EDJ N2") + "\n").encode("latin-1"))
+    df = b3.ler_cotahist(arq)
+    assert df["especi"].iloc[0] == "PN EDJ N2"
+
+
+def test_datas_ex_so_na_transicao():
+    dias = pd.bdate_range("2020-03-02", periods=6)
+    esp = ["ON NM", "ON EJ NM", "ON EJ NM", "ON NM", "ON ED NM", "ON NM"]  # marca pode durar >1 pregão
+    hist = pd.DataFrame({"data": dias, "ticker": "MORT3", "especi": esp})
+    assert b3.datas_ex(hist) == {"MORT3": [dias[1], dias[4]]}
+
+
+def test_alocar_ex_cenarios():
+    T = pd.Timestamp
+    pag = pd.Series({T("2020-06-30"): 100.0,    # JCP com data ex em dez/2019, pago em abril
+                     T("2020-09-30"): 60.0,     # 2 datas ex no trimestre: divide
+                     T("2020-12-31"): 30.0,     # nenhuma data ex nova: fim do trimestre (nunca para trás)
+                     T("2022-06-30"): 10.0})    # última data ex há mais de 12 meses: fim do trimestre
+    exs = [T("2019-12-20"), T("2020-07-10"), T("2020-08-14")]
+    out = b3.alocar_ex(pag, exs)
+    assert out == [(T("2019-12-20"), 100.0, True), (T("2020-07-10"), 30.0, True), (T("2020-08-14"), 30.0, True),
+                   (T("2020-12-31"), 30.0, False), (T("2022-06-30"), 10.0, False)]
+
+
+def test_credito_no_dia_ex_com_preco_da_data_com():
+    """Papel sai da bolsa em out/2011; data ex em set, mas o dinheiro só foi pago no 4º tri: conta."""
+    idx = pd.bdate_range("2011-01-03", "2011-10-31")
+    aj = pd.DataFrame({"MORT3.SA": 10.0}, index=idx)
+    cru = aj * 2
+    cru.loc["2011-08-15", "MORT3.SA"] = 25.0       # fechamento da data-com (véspera do dia ex)
+    df = pd.DataFrame([_linha("2011-09-30", "ITR", 0.0), _linha("2011-12-31", "DFP", 100.0)])
+    f = cvm.Fundamentos(df, {"MORT3": CNPJ})
+    ex = {"MORT3": [pd.Timestamp("2011-08-16")]}
+    tr, dy, res = b3.com_proventos(aj, cru, f, ex)
+    assert dy.loc["2011-08-16", "MORT3.SA"] == pytest.approx(1.0 / 25.0)   # R$ 1/ação ÷ R$ 25
+    assert dy["MORT3.SA"].sum() == pytest.approx(1.0 / 25.0)
+    assert tr.loc["2011-08-15", "MORT3.SA"] == pytest.approx(10.0)
+    assert tr.loc["2011-08-16", "MORT3.SA"] == pytest.approx(10.4)
+    assert res["MORT3.SA"] == {"yield_anual": pytest.approx(0.04 / ((idx[-1] - idx[0]).days / 365.25)),
+                               "pagamentos": 1, "com_data_ex": 1}
+    # sem a data ex, o mesmo pagamento (4º tri, depois da saída) fica de fora
+    _, dy2, _ = b3.com_proventos(aj, cru, f, {})
+    assert dy2.values.sum() == 0
