@@ -234,8 +234,9 @@ def carregar_ibov(cfg, inicio: str, verbose=True):
                          f"(yield médio {np.mean([res[t]['yield_anual'] for t in com]) if com else 0:.1%} a.a.; "
                          f"{casados / pag if pag else 0:.0%} dos pagamentos na data-com real)")
     except Exception as e:
-        print(f"[cvm] sem proventos para os papéis que saíram da bolsa ({e}) — retorno deles fica sem dividendos")
-    px = pd.concat([px_y, px_c], axis=1)
+        print(f"[cvm] sem proventos para os papéis que saíram da bolsa ({e.__class__.__name__}: {e}) "
+              "— retorno deles fica sem dividendos")
+    px = pd.concat([px_y, px_c], axis=1, sort=True)
     px = precos.ffill_vivos(px[px.index >= pd.Timestamp(inicio)].sort_index()).dropna(how="all")
     bruto = precos.ffill_vivos(cru_sa)
     sem = [t for t in tickers if f"{t}.SA" not in px.columns]

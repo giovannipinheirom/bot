@@ -190,3 +190,34 @@ def test_ponta_a_ponta(tmp_path, monkeypatch):
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+def test_arquivo_invalido_nao_vira_cache_e_ano_ruim_e_pulado(tmp_path, monkeypatch):
+    pasta = _pasta(tmp_path, monkeypatch)
+    bom = _dfp_2020(pasta)                                     # zip válido de 2020
+
+    class R:
+        def __init__(self, status, content):
+            self.status_code, self.content = status, content
+
+        def raise_for_status(self):
+            pass
+    pagina = R(200, b"<html>Acesso bloqueado pelo proxy</html>")
+    monkeypatch.setattr(cvm.requests, "get", lambda *a, **k: pagina)
+    assert cvm._baixar("DFP", 2015) is None                    # página de erro: não salva nada
+    assert not list(pasta.glob("dfp_cia_aberta_2015*"))
+
+    (pasta / "dfp_cia_aberta_2016.zip").write_bytes(b"lixo")   # cache corrompido
+    zip_bom = bom.read_bytes()
+    monkeypatch.setattr(cvm.requests, "get", lambda *a, **k: R(200, zip_bom))
+    arq = cvm._baixar("DFP", 2016)                             # apaga e baixa de novo
+    assert arq is not None and cvm._zip_ok(arq)
+
+    ruim = pasta / "dfp_cia_aberta_2019.zip"
+    import zipfile
+    with zipfile.ZipFile(ruim, "w") as z:                      # zip válido, mas sem as planilhas
+        z.writestr("leiame.txt", "x")
+    monkeypatch.setattr(cvm, "SAIDA", pasta / "fundamentos.csv")
+    monkeypatch.setattr(cvm, "_baixar", lambda doc, ano: {2019: ruim, 2020: bom}.get(ano) if doc == "DFP" else None)
+    df = cvm.atualizar(2019, trimestral=False)                 # 2019 ruim não derruba 2020
+    assert not df.empty

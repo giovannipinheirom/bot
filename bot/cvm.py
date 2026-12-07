@@ -40,23 +40,43 @@ def _nivel(cod: str) -> int:
     return str(cod).count(".")
 
 
+def _zip_ok(arq: Path) -> bool:
+    try:
+        with zipfile.ZipFile(arq) as z:
+            return z.testzip() is None
+    except Exception:
+        return False
+
+
 def _baixar(tipo: str, ano: int) -> Path | None:
+    """Baixa o zip da CVM. Só guarda arquivo íntegro (página de erro/proxy ou download cortado não
+    viram cache); um cache corrompido é apagado e baixado de novo. Sem arquivo válido: None."""
     PASTA.mkdir(parents=True, exist_ok=True)
     nome = f"{tipo.lower()}_cia_aberta_{ano}.zip"
     arq = PASTA / nome
+    if arq.exists() and not _zip_ok(arq):
+        print(f"[cvm] {nome} guardado está corrompido: apagando e baixando de novo")
+        arq.unlink()
     # ano corrente e anterior podem receber novas entregas: rebaixa se tiver mais de 7 dias
     velho = arq.exists() and ano >= date.today().year - 1 and \
         (pd.Timestamp.now().timestamp() - arq.stat().st_mtime) > 7 * 86400
     if arq.exists() and not velho:
         return arq
+    tmp = arq.with_suffix(".baixando")
     try:
         r = requests.get(f"{BASE}/{tipo}/DADOS/{nome}", timeout=300)
         if r.status_code == 404:
-            return None
+            return arq if arq.exists() else None
         r.raise_for_status()
-        arq.write_bytes(r.content)
+        tmp.write_bytes(r.content)
+        if not _zip_ok(tmp):
+            inicio = r.content[:80].decode("latin-1", "replace").replace("\n", " ")
+            raise ValueError(f"não veio um zip válido ({len(r.content)} bytes, começa com: {inicio!r})")
+        tmp.replace(arq)
     except Exception as e:
-        print(f"[cvm] falha ao baixar {nome}: {e.__class__.__name__}")
+        tmp.unlink(missing_ok=True)
+        print(f"[cvm] falha ao baixar {nome}: {e.__class__.__name__}: {e}"
+              + ("; usando a cópia anterior" if arq.exists() else "; ano fica de fora"))
         return arq if arq.exists() else None
     return arq
 
@@ -272,7 +292,10 @@ def atualizar(ano_inicio: int = 2010, trimestral: bool = True) -> pd.DataFrame:
             arq = _baixar(doc, ano)
             if arq:
                 print(f"[cvm] processando {doc} {ano}...")
-                partes.append(_processar_ano(arq))
+                try:
+                    partes.append(_processar_ano(arq))
+                except Exception as e:  # um ano ruim não derruba os outros
+                    print(f"[cvm] {arq.name} ilegível ({e.__class__.__name__}: {e}); ano fica de fora")
     partes = [p for p in partes if not p.empty]
     if not partes:
         return pd.DataFrame()
@@ -289,7 +312,11 @@ def mapa_tickers(manual: dict | None = None) -> dict:
         arq = _baixar("FCA", ano)
         if not arq:
             continue
-        vm = _ler(zipfile.ZipFile(arq), f"valor_mobiliario_{ano}.csv")
+        try:
+            vm = _ler(zipfile.ZipFile(arq), f"valor_mobiliario_{ano}.csv")
+        except Exception as e:
+            print(f"[cvm] {arq.name} ilegível ({e.__class__.__name__}); ano fica de fora")
+            continue
         if vm.empty:
             continue
         col_cnpj = next((c for c in vm.columns if "cnpj" in c.lower()), None)
