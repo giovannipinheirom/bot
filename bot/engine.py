@@ -22,7 +22,7 @@ class Motor:
         if len(df) < 60:
             return None
         t = indicators.calcular(df)
-        f = data.fundamentos(ticker)
+        f = data.fundamentos(ticker, t["preco"])
         sinais = strategies.avaliar(ticker, t, f)
         sinais["noticias_llm"] = self.llm.sentimento(ticker, news.manchetes(ticker), t)
         return t, sinais, self.score(sinais)

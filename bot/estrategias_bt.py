@@ -108,3 +108,99 @@ ESTRATEGIAS = {
     "combinado": (combinado, [{"lookback": l, "top": t, "vol_alvo": a}
                               for l in (90, 180, 365) for t in (3, 5) for a in (0.15, 0.30)]),
 }
+
+
+# =========================================================================== FUNDAMENTOS (CVM)
+# Recebem ctx = {"fund": cvm.Fundamentos, "bruto": preços sem ajuste de desdobramento}.
+# Só olham ações da B3 (.SA) e só balanços já entregues à CVM na data da decisão.
+from .cvm import indicadores as _ind
+
+
+def _painel(h, ctx) -> pd.DataFrame:
+    if not ctx or "fund" not in ctx:
+        return pd.DataFrame()
+    d = h.index[-1]
+    memo = ctx.setdefault("_memo", {})
+    if d in memo:
+        return memo[d]
+    linhas = {}
+    bruto = ctx["bruto"]
+    for t in _vivos(h, 30):
+        if not t.endswith(".SA") or t not in bruto.columns:
+            continue
+        pb = bruto[t].asof(d)
+        f = ctx["fund"].em(t, d)
+        if f is None or pd.isna(pb) or (d - f["disponivel"]).days > 550:  # balanço velho demais
+            continue
+        ind = _ind(f, pb)
+        if ind:
+            linhas[t] = ind
+    memo[d] = pd.DataFrame(linhas).T.astype(float) if linhas else pd.DataFrame()
+    return memo[d]
+
+
+def _final(h, escolhidos, top, tendencia):
+    escolhidos = list(escolhidos)[:top]
+    if tendencia:  # filtro opcional: só compra quem está acima da média de 200 dias
+        media = _janela(h[escolhidos], 200).mean() if escolhidos else None
+        escolhidos = [t for t in escolhidos if h[t].iloc[-1] > media[t]]
+    return pd.Series(1 / top, index=escolhidos)  # vaga não preenchida fica em caixa (CDI)
+
+
+def graham(h, ctx=None, top=5, tendencia=False, **_):
+    """Margem de segurança: menor P/L x P/VP, exigindo lucro e P/L x P/VP < 22,5."""
+    p = _painel(h, ctx)
+    if p.empty:
+        return pd.Series(dtype=float)
+    p = p.dropna(subset=["trailingPE", "priceToBook"])
+    g = (p["trailingPE"] * p["priceToBook"])
+    return _final(h, g[g < 22.5].sort_values().index, top, tendencia)
+
+
+def buffett(h, ctx=None, top=5, tendencia=False, roe_min=0.15, pl_max=20, **_):
+    """Qualidade a preço justo: ROE alto, dívida controlada, P/L razoável; ordena por ROE."""
+    p = _painel(h, ctx)
+    if p.empty:
+        return pd.Series(dtype=float)
+    ok = (p["returnOnEquity"] > roe_min) & (p["trailingPE"] > 0) & (p["trailingPE"] < pl_max) \
+        & ~(p["debtToEquity"] > 150) & (p["profitMargins"] > 0.05)
+    return _final(h, p[ok].sort_values("returnOnEquity", ascending=False).index, top, tendencia)
+
+
+def barsi(h, ctx=None, top=5, tendencia=False, dy_min=0.06, **_):
+    """Dividendos: maior dividend yield (pagos nos últimos 12m do balanço), com lucro positivo."""
+    p = _painel(h, ctx)
+    if p.empty:
+        return pd.Series(dtype=float)
+    ok = (p["dividendYield"] > dy_min) & (p["trailingPE"] > 0)
+    return _final(h, p[ok].sort_values("dividendYield", ascending=False).index, top, tendencia)
+
+
+def lynch(h, ctx=None, top=5, tendencia=False, **_):
+    """Crescimento barato: menor PEG (P/L ÷ crescimento do lucro), PEG < 1."""
+    p = _painel(h, ctx)
+    if p.empty or "pegRatio" not in p:
+        return pd.Series(dtype=float)
+    peg = p["pegRatio"].dropna()
+    return _final(h, peg[(peg > 0) & (peg < 1)].sort_values().index, top, tendencia)
+
+
+def greenblatt(h, ctx=None, top=5, tendencia=False, **_):
+    """Fórmula Mágica: soma dos rankings de EBIT/EV (barata) e ROE (boa)."""
+    p = _painel(h, ctx)
+    if p.empty:
+        return pd.Series(dtype=float)
+    p = p.dropna(subset=["ebit_ev", "returnOnEquity"])
+    p = p[(p["ebit_ev"] > 0) & (p["returnOnEquity"] > 0)]
+    nota = p["ebit_ev"].rank(ascending=False) + p["returnOnEquity"].rank(ascending=False)
+    return _final(h, nota.sort_values().index, top, tendencia)
+
+
+_GRADE_F = [{"top": t, "tendencia": tf} for t in (3, 5, 8) for tf in (False, True)]
+ESTRATEGIAS_FUND = {
+    "graham": (graham, _GRADE_F),
+    "buffett": (buffett, _GRADE_F),
+    "barsi": (barsi, _GRADE_F),
+    "lynch": (lynch, _GRADE_F),
+    "greenblatt": (greenblatt, _GRADE_F),
+}

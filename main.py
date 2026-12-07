@@ -3,7 +3,9 @@ Uso:
   python main.py ciclo       # roda uma análise + decisões simuladas
   python main.py loop        # roda continuamente (deixe 3 meses)
   python main.py relatorio   # desempenho, operações e ranking dos mestres
-  python main.py backtest [acoes|cripto|tudo] [--sintetico]
+  python main.py backtest [acoes|cripto|tudo|b3] [--sintetico]
+  python main.py cvm [--atualizar]          # baixa/processa balanços da CVM
+  python main.py fundamentos PETR4.SA       # confere os múltiplos históricos de um ticker
 """
 import sys
 import time
@@ -42,9 +44,10 @@ def backtest(cfg, args):
     from bot.backtest import rodar
 
     bt = cfg["backtest"]
-    universo = next((a for a in args if a in ("acoes", "cripto", "tudo")), "tudo")
+    universo = next((a for a in args if a in ("acoes", "cripto", "tudo", "b3")), "tudo")
     tickers = {"acoes": cfg["ativos"]["acoes"], "cripto": cfg["ativos"]["cripto"],
-               "tudo": cfg["ativos"]["acoes"] + cfg["ativos"]["cripto"]}[universo]
+               "tudo": cfg["ativos"]["acoes"] + cfg["ativos"]["cripto"],
+               "b3": bt.get("universo_b3", [])}[universo]
     print(f"Backtest '{universo}' desde {bt['inicio']} — baixando dados...")
     if "--sintetico" in args:
         print("*** MODO SINTÉTICO: preços inventados, só para testar o código ***")
@@ -58,8 +61,24 @@ def backtest(cfg, args):
     if px.empty:
         print("Sem dados. Verifique a internet ou rode com --sintetico.")
         return
+    ctx = None
+    if any(t.endswith(".SA") for t in px.columns):
+        try:
+            from bot import cvm
+            if "--sintetico" in args:
+                ctx = {"fund": cvm_sintetico(px), "bruto": px}
+            else:
+                fund = cvm.Fundamentos.carregar(cfg["cvm"].get("cnpj_manual"), "--atualizar" in args,
+                                                cfg["cvm"].get("ano_inicio", 2010))
+                sem = [t for t in px.columns if t.endswith(".SA") and not fund.cnpj(t)]
+                if sem:
+                    print(f"[cvm] sem CNPJ para {sem} — adicione em cvm.cnpj_manual no config.yaml")
+                ctx = {"fund": fund, "bruto": precos.brutos([t for t in px.columns if t.endswith(".SA")], bt["inicio"])}
+            print("Fundamentos CVM carregados: estratégias graham, buffett, barsi, lynch, greenblatt incluídas.")
+        except Exception as e:
+            print(f"[cvm] fundamentos indisponíveis ({e}); rodando só estratégias de preço.")
     print(f"{px.shape[1]} ativos, {px.index[0].date()} a {px.index[-1].date()}. Simulando...")
-    tabela, curvas, wf = rodar(px, cdi, bt, refs)
+    tabela, curvas, wf = rodar(px, cdi, bt, refs, ctx=ctx)
 
     fmt = tabela.copy()
     for c in ["retorno_anual", "cdi_anual", "volatilidade", "queda_max", "retorno_total"]:
@@ -97,11 +116,62 @@ def backtest(cfg, args):
     print(f"Curvas: {out / f'backtest_{universo}.csv'}")
 
 
+def cvm_sintetico(px):
+    """Balanços inventados (só para testar o código sem internet)."""
+    import numpy as np, pandas as pd
+    from bot.cvm import Fundamentos
+    rng = np.random.default_rng(3)
+    linhas, mapa = [], {}
+    for k, t in enumerate(c for c in px.columns if c.endswith(".SA")):
+        cnpj = f"{k:014d}"; mapa[t.replace(".SA", "")] = cnpj
+        acoes, lucro = 1e9, rng.uniform(1e9, 8e9)
+        for ano in range(px.index[0].year - 1, px.index[-1].year):
+            lucro *= 1 + rng.normal(0.05, 0.25)
+            pl = abs(lucro) * rng.uniform(4, 12)
+            linhas.append({"cnpj": cnpj, "dt_refer": f"{ano}-12-31", "disponivel": f"{ano + 1}-03-25",
+                           "receita": abs(lucro) * 8, "ebit": lucro * 1.4, "lucro": lucro, "pl": pl,
+                           "ativo": pl * 3, "divida": pl * rng.uniform(0, 1.5),
+                           "dividendos": max(lucro, 0) * rng.uniform(0, 0.8), "acoes": acoes})
+    return Fundamentos(pd.DataFrame(linhas), mapa)
+
+
+def cvm_cmd(cfg, args):
+    from bot import cvm
+    df = cvm.atualizar(cfg["cvm"].get("ano_inicio", 2010)) if "--atualizar" in args or not cvm.SAIDA.exists() \
+        else __import__("pandas").read_csv(cvm.SAIDA)
+    print(f"{len(df)} balanços anuais de {df['cnpj'].nunique() if len(df) else 0} empresas em {cvm.SAIDA}")
+
+
+def fundamentos_cmd(cfg, args):
+    import pandas as pd
+    from bot import cvm, precos
+    fund = cvm.Fundamentos.carregar(cfg["cvm"].get("cnpj_manual"))
+    for t in args or cfg["ativos"]["acoes"]:
+        if not t.endswith(".SA"):
+            continue
+        h = fund.historico(t)
+        if h.empty:
+            print(f"{t}: sem dados (CNPJ {fund.cnpj(t)})"); continue
+        bruto = precos.brutos([t], "2009-01-01")
+        print(f"\n{t} — CNPJ {fund.cnpj(t)}  (compare com Status Invest / Fundamentus)")
+        for _, f in h.iterrows():
+            pb = bruto[t].asof(f["disponivel"]) if t in bruto else None
+            i = cvm.indicadores(f, pb)
+            fm = lambda k, p=False: ("—" if i.get(k) is None else (f"{i[k]:.1%}" if p else f"{i[k]:.1f}"))
+            print(f"  ref {f['dt_refer']}  público em {f['disponivel'].date()}  preço {pb or 0:8.2f}  "
+                  f"P/L {fm('trailingPE'):>6}  P/VP {fm('priceToBook'):>5}  ROE {fm('returnOnEquity', 1):>6}  "
+                  f"DY {fm('dividendYield', 1):>6}  lucro {f['lucro'] / 1e9:7.2f} bi")
+
+
 def main():
     cfg = yaml.safe_load(open("config.yaml", encoding="utf-8"))
     cmd = sys.argv[1] if len(sys.argv) > 1 else "ciclo"
     if cmd == "relatorio":
         return relatorio(cfg)
+    if cmd == "cvm":
+        return cvm_cmd(cfg, sys.argv[2:])
+    if cmd == "fundamentos":
+        return fundamentos_cmd(cfg, sys.argv[2:])
     if cmd == "backtest":
         return backtest(cfg, sys.argv[2:])
     motor = Motor(cfg)

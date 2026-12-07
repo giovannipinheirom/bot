@@ -44,4 +44,21 @@ backtest:
     acoes: 0.0015
     cripto: 0.0025
   cdi_fallback_anual: 0.10
+  # Universo para estratégias de fundamentos (CVM). Sem units (…11): nº de ações não bate com a cotação.
+  # Atenção: lista de empresas que existem HOJE -> viés de sobrevivência (resultado otimista).
+  universo_b3: [PETR4.SA, VALE3.SA, ITUB4.SA, BBDC4.SA, BBAS3.SA, ABEV3.SA, WEGE3.SA, B3SA3.SA,
+                ITSA4.SA, SUZB3.SA, GGBR4.SA, GOAU4.SA, CSNA3.SA, USIM5.SA, CMIG4.SA, SBSP3.SA,
+                EGIE3.SA, RADL3.SA, LREN3.SA, EMBR3.SA, CSAN3.SA, MGLU3.SA, CYRE3.SA, MRVE3.SA,
+                BRKM5.SA, TOTS3.SA, HYPE3.SA, VIVT3.SA, EQTL3.SA, PSSA3.SA, BBSE3.SA, MULT3.SA,
+                BRAP4.SA, CPFE3.SA, GRND3.SA, ODPV3.SA]
   referencias: {Ibovespa: "^BVSP", "S&P 500 (em R$)": "^GSPC", "BTC parado (em R$)": "BTC-USD"}
+
+cvm:
+  ano_inicio: 2010
+  # Força ticker -> CNPJ quando o mapeamento automático (FCA) falhar
+  cnpj_manual:
+    PETR4: "33.000.167/0001-01"
+    VALE3: "33.592.510/0001-54"
+    ITUB4: "60.872.504/0001-23"
+    BBAS3: "00.000.000/0001-91"
+    WEGE3: "84.429.695/0001-11"

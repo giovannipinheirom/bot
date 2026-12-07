@@ -14,7 +14,9 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import pandas as pd
 
-from .estrategias_bt import ESTRATEGIAS
+from .estrategias_bt import ESTRATEGIAS, ESTRATEGIAS_FUND
+
+TODAS = {**ESTRATEGIAS, **ESTRATEGIAS_FUND}
 
 
 def datas_rebalanceamento(idx: pd.DatetimeIndex, freq: str) -> set:
@@ -23,7 +25,7 @@ def datas_rebalanceamento(idx: pd.DatetimeIndex, freq: str) -> set:
     return set(s.groupby(pd.Grouper(freq=regra)).last().dropna())
 
 
-def simular(px: pd.DataFrame, cdi: pd.Series, fn, params: dict, custos: np.ndarray, rebal: set):
+def simular(px: pd.DataFrame, cdi: pd.Series, fn, params: dict, custos: np.ndarray, rebal: set, ctx=None):
     """Retorna (série de patrimônio começando em 1.0, nº de operações, giro anual médio)."""
     idx = px.index
     rets = px.pct_change().fillna(0).to_numpy()
@@ -47,7 +49,7 @@ def simular(px: pd.DataFrame, cdi: pd.Series, fn, params: dict, custos: np.ndarr
             w, caixa, pendente = pendente, 1 - pendente.sum(), None
         if d in rebal:
             hist = px.iloc[max(0, i - janela): i + 1]  # só o necessário (> maior janela das estratégias)
-            alvo = fn(hist, **params).reindex(px.columns).fillna(0).to_numpy()
+            alvo = fn(hist, ctx=ctx, **params).reindex(px.columns).fillna(0).to_numpy()
             if alvo.sum() > 1:
                 alvo = alvo / alvo.sum()
             if np.abs(alvo - w).sum() > 0.02:  # ignora ajustes minúsculos (economiza custo)
@@ -58,8 +60,8 @@ def simular(px: pd.DataFrame, cdi: pd.Series, fn, params: dict, custos: np.ndarr
 
 
 def _job(args):
-    px, cdi, nome, p, custos, rebal = args
-    return simular(px, cdi, ESTRATEGIAS[nome][0], p, custos, rebal)
+    px, cdi, nome, p, custos, rebal, ctx = args
+    return simular(px, cdi, TODAS[nome][0], p, custos, rebal, ctx)
 
 
 def metricas(eq: pd.Series, cdi: pd.Series) -> dict:
@@ -107,16 +109,17 @@ def walk_forward(curvas: dict, cdi: pd.Series, inicio_valido: pd.Timestamp, trei
     return (1 + r).cumprod(), escolhas
 
 
-def rodar(px: pd.DataFrame, cdi: pd.Series, cfg_bt: dict, benchmarks: dict, log=print):
+def rodar(px: pd.DataFrame, cdi: pd.Series, cfg_bt: dict, benchmarks: dict, log=print, ctx=None):
     custos = np.array([cfg_bt["custos"]["cripto" if c.endswith("-USD") else "acoes"] for c in px.columns])
     rebal = datas_rebalanceamento(px.index, cfg_bt["rebalanceamento"])
     # primeira data em que há ao menos 1 ano de histórico (para as janelas das estratégias)
     inicio_valido = px.index[0] + pd.DateOffset(years=1)
     resultados, wf = {}, {}
 
-    tarefas = [(nome, p) for nome, (_, grade) in ESTRATEGIAS.items() for p in grade]
+    usar = {**ESTRATEGIAS, **(ESTRATEGIAS_FUND if ctx else {})}
+    tarefas = [(nome, p) for nome, (_, grade) in usar.items() for p in grade]
     with ProcessPoolExecutor(max_workers=os.cpu_count()) as ex:
-        saidas = list(ex.map(_job, [(px, cdi, n, p, custos, rebal) for n, p in tarefas]))
+        saidas = list(ex.map(_job, [(px, cdi, n, p, custos, rebal, ctx) for n, p in tarefas]))
     por_estrategia = {}
     for (nome, p), saida in zip(tarefas, saidas):
         por_estrategia.setdefault(nome, []).append((p, saida))

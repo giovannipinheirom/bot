@@ -35,9 +35,24 @@ python main.py backtest tudo --sintetico   # preços falsos, só para testar o c
 
 **Como ler:** uma estratégia só presta se tiver Sharpe e queda máxima melhores que `igual` e que as referências (Ibovespa, S&P, BTC parado), e se o retorno ficar bem acima do CDI.
 
+## Fundamentos da CVM (point-in-time)
+```bash
+python main.py cvm                  # baixa e processa os balanços anuais (DFP) desde 2010 — demora na 1ª vez
+python main.py fundamentos PETR4.SA # mostra P/L, P/VP, ROE e DY históricos: confira com Status Invest/Fundamentus
+python main.py backtest b3          # backtest com ~36 ações da B3, incluindo as estratégias de fundamentos
+```
+- Fonte: dados abertos da CVM (`bot/cvm.py`). Cada balanço só vale a partir da **data em que foi entregue** à CVM.
+- Múltiplos calculados com o preço **sem ajuste de desdobramento/bonificação**, compatível com o nº de ações da época.
+- Estratégias novas: `graham`, `buffett`, `barsi`, `lynch`, `greenblatt` (fórmula mágica), cada uma com e sem filtro de tendência.
+- Ticker → CNPJ automático via Formulário Cadastral; se faltar algum, adicione em `cvm.cnpj_manual` no `config.yaml`.
+- No modo ao vivo, as ações da B3 também passam a usar os balanços da CVM.
+- Testes: `python -m pytest tests`
+
 ## Limitações conhecidas
 - No modo ao vivo (`ciclo`/`loop`), ativos em BRL e USD ainda somam sem conversão de câmbio (o backtest já converte).
-- O backtest ainda não desconta imposto de renda, e só testa estratégias de preço: os 'mestres' de fundamentos (Buffett, Graham...) precisam de dados históricos da época, que o Yahoo não fornece.
+- O backtest ainda não desconta imposto de renda.
+- Fundamentos só anuais (DFP): o lucro é atualizado 1x por ano. Trimestrais (ITR, lucro dos últimos 12 meses) é o próximo passo.
+- Units (ex.: TAEE11, KLBN11) ficam de fora: o nº de ações da CVM não bate com a cotação da unit.
 - A lista atual de ativos tem viés de sobrevivência: são empresas que deram certo até hoje.
 - Fundamentos vêm do Yahoo e às vezes faltam; o mestre então fica neutro.
 - 3 meses de simulação é pouco para provar estratégia — compare sempre com o benchmark (Ibovespa / BTC parado).

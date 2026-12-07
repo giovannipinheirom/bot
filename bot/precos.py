@@ -117,3 +117,28 @@ def sintetico(tickers: list[str], inicio: str, seed: int = 7):
     px = pd.DataFrame(cols).ffill()
     cdi = pd.Series(1.10 ** (1 / 252) - 1, index=pd.bdate_range(inicio, date.today()))
     return px, cdi
+
+
+# ---------------------------------------------------------------- preço "cru" (para múltiplos)
+def _bruto_yahoo(ticker: str, inicio: str) -> pd.Series:
+    """Fechamento como era negociado na época: desfaz o ajuste de desdobramentos/bonificações."""
+    import yfinance as yf
+    df = yf.download(ticker, start=inicio, interval="1d", progress=False, auto_adjust=False, actions=True)
+    if df is None or df.empty:
+        return pd.Series(dtype=float)
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+    df.index = pd.to_datetime(df.index).tz_localize(None)
+    split = df.get("Stock Splits", pd.Series(0, index=df.index)).replace(0, 1).fillna(1)
+    # fator = produto dos desdobramentos que ainda vão acontecer depois de cada data
+    fator = split[::-1].cumprod()[::-1].shift(-1).fillna(1)
+    return (df["Close"] * fator).dropna()
+
+
+def brutos(tickers: list[str], inicio: str) -> pd.DataFrame:
+    cols = {}
+    for t in tickers:
+        s = _cache(f"{t}_bruto", lambda t=t: _bruto_yahoo(t, inicio))
+        if s is not None and len(s):
+            cols[t] = s
+    return pd.DataFrame(cols).sort_index().ffill()
