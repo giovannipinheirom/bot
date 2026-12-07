@@ -55,6 +55,7 @@ backtest:
 
 cvm:
   ano_inicio: 2010
+  trimestral: true             # inclui ITR: lucro/dividendos dos últimos 12 meses, atualizados a cada trimestre
   # Força ticker -> CNPJ quando o mapeamento automático (FCA) falhar
   cnpj_manual:
     PETR4: "33.000.167/0001-01"

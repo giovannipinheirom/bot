@@ -69,7 +69,7 @@ def backtest(cfg, args):
                 ctx = {"fund": cvm_sintetico(px), "bruto": px}
             else:
                 fund = cvm.Fundamentos.carregar(cfg["cvm"].get("cnpj_manual"), "--atualizar" in args,
-                                                cfg["cvm"].get("ano_inicio", 2010))
+                                                cfg["cvm"].get("ano_inicio", 2010), cfg["cvm"].get("trimestral", True))
                 sem = [t for t in px.columns if t.endswith(".SA") and not fund.cnpj(t)]
                 if sem:
                     print(f"[cvm] sem CNPJ para {sem} — adicione em cvm.cnpj_manual no config.yaml")
@@ -137,9 +137,10 @@ def cvm_sintetico(px):
 
 def cvm_cmd(cfg, args):
     from bot import cvm
-    df = cvm.atualizar(cfg["cvm"].get("ano_inicio", 2010)) if "--atualizar" in args or not cvm.SAIDA.exists() \
+    df = cvm.atualizar(cfg["cvm"].get("ano_inicio", 2010), cfg["cvm"].get("trimestral", True)) if "--atualizar" in args or not cvm.SAIDA.exists() \
         else __import__("pandas").read_csv(cvm.SAIDA)
-    print(f"{len(df)} balanços anuais de {df['cnpj'].nunique() if len(df) else 0} empresas em {cvm.SAIDA}")
+    n_itr = int((df["doc"] == "ITR").sum()) if len(df) and "doc" in df else 0
+    print(f"{len(df) - n_itr} anuais (DFP) + {n_itr} trimestrais (ITR) de {df['cnpj'].nunique() if len(df) else 0} empresas em {cvm.SAIDA}")
 
 
 def fundamentos_cmd(cfg, args):
@@ -158,9 +159,9 @@ def fundamentos_cmd(cfg, args):
             pb = bruto[t].asof(f["disponivel"]) if t in bruto else None
             i = cvm.indicadores(f, pb)
             fm = lambda k, p=False: ("—" if i.get(k) is None else (f"{i[k]:.1%}" if p else f"{i[k]:.1f}"))
-            print(f"  ref {f['dt_refer']}  público em {f['disponivel'].date()}  preço {pb or 0:8.2f}  "
+            print(f"  {f.get('doc', ''):3s} ref {f['dt_refer']}  público em {f['disponivel'].date()}  preço {pb or 0:8.2f}  "
                   f"P/L {fm('trailingPE'):>6}  P/VP {fm('priceToBook'):>5}  ROE {fm('returnOnEquity', 1):>6}  "
-                  f"DY {fm('dividendYield', 1):>6}  lucro {f['lucro'] / 1e9:7.2f} bi")
+                  f"DY {fm('dividendYield', 1):>6}  lucro 12m {f['lucro'] / 1e9:7.2f} bi")
 
 
 def main():

@@ -1,7 +1,8 @@
 """
 Fundamentos POINT-IN-TIME a partir dos dados abertos da CVM (dados.cvm.gov.br).
 
-- DFP (demonstrações anuais) desde 2010: balanço, DRE, fluxo de caixa e número de ações.
+- DFP (anuais) e ITR (trimestrais) desde 2010: balanço, DRE, fluxo de caixa e número de ações.
+- Lucro, receita, EBIT e dividendos sempre nos ÚLTIMOS 12 MESES (TTM), atualizados a cada trimestre.
 - Cada balanço só passa a "existir" para o bot na data em que foi ENTREGUE à CVM (DT_RECEB),
   não na data de referência. Assim o backtest nunca usa um número antes de ele ser público.
 - Mapeamento ticker -> CNPJ pelo Formulário Cadastral (FCA); dá para forçar no config.yaml.
@@ -70,13 +71,28 @@ def _ler(z: zipfile.ZipFile, sufixo: str) -> pd.DataFrame:
 
 
 # ------------------------------------------------------------------ extração das contas
+FLUXOS = ["receita", "ebit", "lucro", "dividendos"]   # somam no período -> precisam de 12 meses (TTM)
+ESTOQUES = ["ativo", "pl", "divida"]                  # fotografia na data do balanço
+
+
 def _valores(df: pd.DataFrame) -> pd.DataFrame:
-    df = df[df["ORDEM_EXERC"].str.contains("LTIMO", na=False)].copy()  # 'ÚLTIMO' = exercício atual
+    df = df.copy()
     df["VL"] = pd.to_numeric(df["VL_CONTA"], errors="coerce")
     df.loc[df["ESCALA_MOEDA"].str.upper().str.startswith("MIL", na=False), "VL"] *= 1000
     df["DS"] = df["DS_CONTA"].map(_norm)
     df["CNPJ"] = df["CNPJ_CIA"].map(_digitos)
+    # 'ÚLTIMO' = exercício atual; 'PENÚLTIMO' = comparativo do ano anterior (atenção: contém "LTIMO")
+    df["ATUAL"] = ~df["ORDEM_EXERC"].fillna("").map(_norm).str.startswith("pen")
     return df
+
+
+def _acumulado(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
+    """DRE/DFC do ITR trazem o trimestre isolado E o acumulado do ano: fica com o acumulado
+    (período que começa mais cedo). Devolve também a data de início do exercício."""
+    if df.empty or "DT_INI_EXERC" not in df.columns or df["DT_INI_EXERC"].isna().all():
+        return df, None
+    ini = df["DT_INI_EXERC"].min()
+    return df[df["DT_INI_EXERC"] == ini], ini
 
 
 def _raso(linhas: pd.DataFrame) -> float:
@@ -87,18 +103,10 @@ def _raso(linhas: pd.DataFrame) -> float:
     return float(linhas["VL"].iloc[0])
 
 
-def _extrair(bpa, bpp, dre, dfc) -> dict:
-    out = {}
-    out["ativo"] = _raso(bpa[bpa["CD_CONTA"] == "1"])
-    out["receita"] = _raso(dre[dre["CD_CONTA"] == "3.01"])
-    out["ebit"] = _raso(dre[dre["DS"].str.startswith("resultado antes do resultado financeiro")])
-
-    # lucro dos acionistas da controladora; se não houver, lucro do período
-    ctrl = dre[dre["DS"].str.contains(r"atribu[a-z]* a socios da (?:empresa )?controladora", regex=True)]
-    out["lucro"] = _raso(ctrl) if not ctrl.empty else \
-        _raso(dre[dre["DS"].str.contains(r"^(?:lucro|resultado liquido).*(?:periodo|exercicio)", regex=True)
-                  & dre["CD_CONTA"].str.startswith("3.")])
-
+def _estoques(bpa, bpp) -> dict:
+    out = {"ativo": _raso(bpa[bpa["CD_CONTA"] == "1"]) if not bpa.empty else np.nan}
+    if bpp.empty:
+        return {**out, "pl": np.nan, "divida": np.nan}
     # patrimônio líquido da controladora (tira a parte dos minoritários se vier consolidado)
     pl_linhas = bpp[bpp["DS"].str.startswith("patrimonio liquido")]
     pl = _raso(pl_linhas)
@@ -108,14 +116,23 @@ def _extrair(bpa, bpp, dre, dfc) -> dict:
         if not minor.empty and not np.isnan(pl):
             pl -= _raso(minor)
     out["pl"] = pl
-
     emp = bpp[bpp["DS"].str.startswith("emprestimos e financiamentos") & (bpp["CD_CONTA"].map(_nivel) == 2)]
     out["divida"] = float(emp["VL"].sum()) if not emp.empty else np.nan
+    return out
 
-    # dividendos + JCP pagos (fluxo de caixa de financiamento, valores negativos)
-    if dfc.empty:
-        out["dividendos"] = np.nan
-    else:
+
+def _fluxos(dre, dfc) -> dict:
+    out = {k: np.nan for k in FLUXOS}
+    if not dre.empty:
+        out["receita"] = _raso(dre[dre["CD_CONTA"] == "3.01"])
+        out["ebit"] = _raso(dre[dre["DS"].str.startswith("resultado antes do resultado financeiro")])
+        # lucro dos acionistas da controladora; se não houver, lucro do período
+        ctrl = dre[dre["DS"].str.contains(r"atribu[a-z]* a socios da (?:empresa )?controladora", regex=True)]
+        out["lucro"] = _raso(ctrl) if not ctrl.empty else \
+            _raso(dre[dre["DS"].str.contains(r"^(?:lucro|resultado liquido).*(?:periodo|exercicio)", regex=True)
+                      & dre["CD_CONTA"].str.startswith("3.")])
+    if not dfc.empty:
+        # dividendos + JCP pagos (fluxo de caixa de financiamento, valores negativos), sem contar pai+filho
         d = dfc[dfc["CD_CONTA"].str.startswith("6.03") &
                 dfc["DS"].str.contains(r"dividend|juros sobre (?:o )?capital", regex=True)]
         cods = list(d["CD_CONTA"])
@@ -125,9 +142,12 @@ def _extrair(bpa, bpp, dre, dfc) -> dict:
 
 
 def _processar_ano(arq: Path) -> pd.DataFrame:
+    """Uma linha por documento (empresa x data de referência) com estoques e fluxos ACUMULADOS no ano
+    (sufixo _ytd) e os do mesmo período do ano anterior (sufixo _ant, coluna comparativa do documento)."""
     z = zipfile.ZipFile(arq)
+    doc = "ITR" if arq.name.lower().startswith("itr") else "DFP"
     ano = re.search(r"(\d{4})", arq.name).group(1)
-    idx = _ler(z, f"dfp_cia_aberta_{ano}.csv")
+    idx = _ler(z, f"{doc.lower()}_cia_aberta_{ano}.csv")
     cap = _ler(z, f"composicao_capital_{ano}.csv")
     tabs = {}
     for t in ("BPA", "BPP", "DRE", "DFC_MI", "DFC_MD"):
@@ -137,59 +157,92 @@ def _processar_ano(arq: Path) -> pd.DataFrame:
     if tabs[("BPA", "con")].empty and tabs[("BPA", "ind")].empty:
         return pd.DataFrame()
 
-    # data de entrega de cada documento
+    # data de entrega de cada documento (conservador: última versão entregue)
     receb = {}
     if not idx.empty:
         idx["CNPJ"] = idx["CNPJ_CIA"].map(_digitos)
         idx["DT_RECEB"] = pd.to_datetime(idx["DT_RECEB"], errors="coerce")
-        idx["VERSAO"] = pd.to_numeric(idx["VERSAO"], errors="coerce")
-        for (c, r), g in idx.groupby(["CNPJ", "DT_REFER"]):
-            receb[(c, r)] = g.sort_values("VERSAO")["DT_RECEB"].max()  # conservador: última entrega
+        receb = idx.groupby(["CNPJ", "DT_REFER"])["DT_RECEB"].max().to_dict()
 
     acoes = {}
     if not cap.empty:
         cap["CNPJ"] = cap["CNPJ_CIA"].map(_digitos)
         tot = pd.to_numeric(cap.get("QT_ACAO_TOTAL_CAP_INTEGR"), errors="coerce")
         tes = pd.to_numeric(cap.get("QT_ACAO_TOTAL_TESOURO"), errors="coerce").fillna(0)
-        for c, r, v in zip(cap["CNPJ"], cap["DT_REFER"], tot - tes):
-            acoes[(c, r)] = v
+        acoes = dict(zip(zip(cap["CNPJ"], cap["DT_REFER"]), tot - tes))
 
+    grupos = {k: ({g: x for g, x in d.groupby(["CNPJ", "DT_REFER"])} if not d.empty else {})
+              for k, d in tabs.items()}
+    chaves = set(grupos[("BPA", "con")]) | set(grupos[("BPA", "ind")])
+    vazio = pd.DataFrame(columns=["CD_CONTA", "DS", "VL", "ATUAL", "DT_INI_EXERC"])
     linhas = []
-    base = tabs[("BPA", "con")] if not tabs[("BPA", "con")].empty else tabs[("BPA", "ind")]
-    chaves = set(zip(tabs[("BPA", "con")].get("CNPJ", []), tabs[("BPA", "con")].get("DT_REFER", []))) | \
-        set(zip(tabs[("BPA", "ind")].get("CNPJ", []), tabs[("BPA", "ind")].get("DT_REFER", [])))
-    grupos = {k: {} for k in tabs}
-    for k, d in tabs.items():
-        if not d.empty:
-            grupos[k] = {g: x for g, x in d.groupby(["CNPJ", "DT_REFER"])}
-    vazio = base.iloc[0:0]
     for chave in chaves:
         tipo = "con" if chave in grupos[("BPA", "con")] else "ind"
         pega = lambda t: grupos[(t, tipo)].get(chave, vazio)
-        dfc = pega("DFC_MI")
+        dre, dfc = pega("DRE"), pega("DFC_MI")
         if dfc.empty:
             dfc = pega("DFC_MD")
-        v = _extrair(pega("BPA"), pega("BPP"), pega("DRE"), dfc)
+        so = lambda d, atual: d[d["ATUAL"] == atual] if not d.empty else d
+        dre_at, ini = _acumulado(so(dre, True))
+        dfc_at, ini_dfc = _acumulado(so(dfc, True))
+        dre_ant, _ = _acumulado(so(dre, False))
+        dfc_ant, _ = _acumulado(so(dfc, False))
         cnpj, refer = chave
         disp = receb.get(chave)
         if disp is None or pd.isna(disp):
-            disp = pd.Timestamp(refer) + pd.Timedelta(days=90)
-        linhas.append({"cnpj": cnpj, "dt_refer": refer, "disponivel": disp.date(),
-                       "acoes": acoes.get(chave, np.nan), **v})
+            disp = pd.Timestamp(refer) + pd.Timedelta(days=45 if doc == "ITR" else 90)
+        linha = {"cnpj": cnpj, "dt_refer": refer, "doc": doc, "ini_exerc": ini or ini_dfc,
+                 "disponivel": disp.date(), "acoes": acoes.get(chave, np.nan),
+                 **_estoques(so(pega("BPA"), True), so(pega("BPP"), True))}
+        for k, v in _fluxos(dre_at, dfc_at).items():
+            linha[f"{k}_ytd"] = v
+        for k, v in _fluxos(dre_ant, dfc_ant).items():
+            linha[f"{k}_ant"] = v
+        linhas.append(linha)
     return pd.DataFrame(linhas)
 
 
-def atualizar(ano_inicio: int = 2010) -> pd.DataFrame:
+def montar_ttm(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Converte fluxos acumulados no ano em ÚLTIMOS 12 MESES:
+      DFP (ano completo) -> o próprio valor
+      ITR               -> acumulado do ano + ano anterior completo (DFP) - mesmo período do ano anterior
+    """
+    df = df.sort_values(["cnpj", "dt_refer"]).drop_duplicates(["cnpj", "dt_refer"], keep="last").reset_index(drop=True)
+    df["dt_refer"] = df["dt_refer"].astype(str)
+    anual = df[df["doc"] == "DFP"].set_index(["cnpj", "dt_refer"])
+    out = df.copy()
+    for k in FLUXOS:
+        out[k] = np.where(out["doc"] == "DFP", out[f"{k}_ytd"], np.nan)
+    itr = out.index[out["doc"] == "ITR"]
+    for i in itr:
+        r = out.loc[i]
+        if not isinstance(r["ini_exerc"], str):
+            continue
+        fim_ant = (pd.Timestamp(r["ini_exerc"]) - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+        if (r["cnpj"], fim_ant) not in anual.index:
+            continue
+        a = anual.loc[(r["cnpj"], fim_ant)]
+        for k in FLUXOS:
+            out.at[i, k] = r[f"{k}_ytd"] + a[f"{k}_ytd"] - r[f"{k}_ant"]
+    # se faltar algum pedaço (ex.: 1º ITR sem DFP anterior), mantém os 12 meses do documento anterior
+    out[FLUXOS] = out.groupby("cnpj")[FLUXOS].ffill()
+    return out[["cnpj", "dt_refer", "doc", "disponivel"] + FLUXOS + ESTOQUES + ["acoes"]]
+
+
+def atualizar(ano_inicio: int = 2010, trimestral: bool = True) -> pd.DataFrame:
     partes = []
     for ano in range(ano_inicio, date.today().year + 1):
-        arq = _baixar("DFP", ano)
-        if arq:
-            print(f"[cvm] processando DFP {ano}...")
-            partes.append(_processar_ano(arq))
-    df = pd.concat([p for p in partes if not p.empty], ignore_index=True) if partes else pd.DataFrame()
-    if not df.empty:
-        df = df.sort_values(["cnpj", "dt_refer"]).drop_duplicates(["cnpj", "dt_refer"], keep="last")
-        df.to_csv(SAIDA, index=False)
+        for doc in (("DFP", "ITR") if trimestral else ("DFP",)):
+            arq = _baixar(doc, ano)
+            if arq:
+                print(f"[cvm] processando {doc} {ano}...")
+                partes.append(_processar_ano(arq))
+    partes = [p for p in partes if not p.empty]
+    if not partes:
+        return pd.DataFrame()
+    df = montar_ttm(pd.concat(partes, ignore_index=True))
+    df.to_csv(SAIDA, index=False)
     return df
 
 
@@ -224,17 +277,26 @@ class Fundamentos:
         df = df.copy()
         df["disponivel"] = pd.to_datetime(df["disponivel"])
         df["cnpj"] = df["cnpj"].map(_digitos)
+        df["dt_refer"] = df["dt_refer"].astype(str)
         df = df.sort_values(["cnpj", "dt_refer"])
-        # crescimento do lucro vs. ano anterior (só faz sentido com lucro anterior positivo)
-        ant = df.groupby("cnpj")["lucro"].shift()
-        df["cresc_lucro"] = np.where(ant > 0, df["lucro"] / ant - 1, np.nan)
+        # crescimento do lucro de 12 meses vs. o mesmo ponto um ano antes (só com lucro anterior positivo)
+        um_ano = df.assign(dt_refer=(pd.to_datetime(df["dt_refer"]) + pd.DateOffset(years=1)).dt.strftime("%Y-%m-%d"))
+        ant = df[["cnpj", "dt_refer"]].merge(um_ano[["cnpj", "dt_refer", "lucro"]], how="left",
+                                             on=["cnpj", "dt_refer"])["lucro"].to_numpy()
+        df["cresc_lucro"] = np.where(ant > 0, df["lucro"].to_numpy() / ant - 1, np.nan)
         self.por_cnpj = {c: g.sort_values("disponivel").reset_index(drop=True) for c, g in df.groupby("cnpj")}
         self.mapa = mapa
 
     @classmethod
-    def carregar(cls, manual: dict | None = None, atualizar_dados: bool = False, ano_inicio: int = 2010):
-        df = atualizar(ano_inicio) if atualizar_dados or not SAIDA.exists() else \
-            pd.read_csv(SAIDA, dtype={"cnpj": str, "dt_refer": str})
+    def carregar(cls, manual: dict | None = None, atualizar_dados: bool = False, ano_inicio: int = 2010,
+                 trimestral: bool = True):
+        df = None
+        if SAIDA.exists() and not atualizar_dados:
+            df = pd.read_csv(SAIDA, dtype={"cnpj": str, "dt_refer": str})
+            if "doc" not in df.columns or (trimestral and not (df["doc"] == "ITR").any()):
+                df = None  # cache de versão antiga ou sem trimestrais: reprocessa
+        if df is None:
+            df = atualizar(ano_inicio, trimestral)
         if df is None or df.empty:
             raise RuntimeError("sem dados da CVM (verifique a internet)")
         return cls(df, mapa_tickers(manual))
